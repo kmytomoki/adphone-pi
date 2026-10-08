@@ -192,6 +192,18 @@ _rx_buf = bytearray()
 _rx_last_byte_time = 0.0
 _rx_ready: deque[tuple[bytes, int | None]] = deque()
 LAST_RSSI: int | None = None    # 直近に返したパケットの RSSI (dBm)
+_SERIAL_ERROR_INTERVAL = 30.0   # シリアルが開けないとき、同じエラーを出す間隔（秒）
+_last_serial_error = 0.0
+
+
+def _serial_error(e: Exception) -> None:
+    """シリアルのエラーを 30 秒に 1 回だけ表示する（受信ループでログが埋まらないように）。"""
+    global _last_serial_error
+    now = time.time()
+    if now - _last_serial_error >= _SERIAL_ERROR_INTERVAL:
+        _last_serial_error = now
+        print("[Error] Serial Device access failed: {}（{} を確認してください。"
+              "Raspberry Pi では raspi-config でシリアルポートを有効にします）".format(e, SERIAL_PORT))
 
 
 def _get_serial() -> serial.Serial:
@@ -232,7 +244,7 @@ def lora_send(raw: bytes):
             print("[LoRa Send] {} bytes (+ 3B header)".format(len(raw)))
 
     except serial.SerialException as e:
-        print("[Error] Serial Device access failed: {}".format(e))
+        _serial_error(e)
 
 
 def _parse_rx_buffer(gap_elapsed: bool) -> None:
@@ -310,7 +322,8 @@ def lora_recv(timeout_sec: float = RECV_TIMEOUT):
         return _pop_ready() if _rx_ready else None
 
     except serial.SerialException as e:
-        print("[Error] Serial Device access failed: {}".format(e))
+        _serial_error(e)
+        time.sleep(min(timeout_sec, 1.0))   # 開けないときに受信ループが空回りしないよう待つ
         return None
 
 

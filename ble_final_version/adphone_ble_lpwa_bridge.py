@@ -728,7 +728,17 @@ async def main() -> None:
     )
 
     # ── 広告開始 ────────────────────────────────────────────────────────────────
-    await server.start()
+    try:
+        await server.start()
+    except Exception as e:
+        logger.error("[BLE] BLE サーバーを起動できません: %s", e)
+        logger.error("      Bluetooth の状態を確認してください: systemctl is-active bluetooth / "
+                     "bluetoothctl show（Powered: yes）/ rfkill list bluetooth。"
+                     "広告の登録に失敗し続けるときは sudo bash ble_reset.sh")
+        if mesh_thread is not None:
+            _mesh_stop.set()
+            await asyncio.get_running_loop().run_in_executor(None, mesh_thread.join, 2)
+        raise SystemExit(1)
     await asyncio.sleep(1)
     logger.info("BLEサーバー起動: name=Adphone  service=%s", SERVICE_UUID)
     logger.info("Android からの接続待機中... (Ctrl+C で停止)")
