@@ -2,7 +2,7 @@
 """
 mesh/packet.py  ―  パケットフォーマット v2（ROUTING_PLAN.md 2 章）
 
-共通ヘッダ（16 bytes + path × 3 bytes）:
+共通ヘッダ（14 bytes + path × 3 bytes）:
 
   ┌─────┬──────┬──────┬──────┬────────┬───────────┬───────────┬───────┬──────────┬────────┐
   │ ver │ type │ src  │ dest │ msg_id │ hop_limit │ hop_start │ flags │ path_len │ path   │
@@ -55,15 +55,15 @@ PATH_ENTRY = 3             # アドレス 2B + リンク品質 1B
 LINK_Q_UNKNOWN = 255
 
 _HEADER_FMT = "!BBHHIBBBB"
-HEADER_SIZE = struct.calcsize(_HEADER_FMT)      # 16
+HEADER_SIZE = struct.calcsize(_HEADER_FMT)      # 14
 _AAD_FMT = "!BBHHIB"                            # ver, type, src, dest, msg_id, hop_start
 
 # 1 パケットの上限: E220 のサブパケット 200B - 外層フレーム 7B
 MAX_PACKET = 193
 # path を MAX_PATH 個まで伸ばせるよう、本文はこれ以下にする
-MAX_BODY = MAX_PACKET - HEADER_SIZE - PATH_ENTRY * MAX_PATH   # 156
+MAX_BODY = MAX_PACKET - HEADER_SIZE - PATH_ENTRY * MAX_PATH   # 158
 FRAG_PREFIX = 2
-MAX_FRAGMENT_BODY = MAX_BODY - FRAG_PREFIX                     # 154
+MAX_FRAGMENT_BODY = MAX_BODY - FRAG_PREFIX                     # 156
 MAX_FRAGMENTS = 8
 
 

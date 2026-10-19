@@ -249,6 +249,9 @@ case "$SUBCOMMAND" in
 
     bridge)
         echo -e "\n${CYAN}=== BLE-LPWA アドホックブリッジ ===${NC}"
+        if systemctl is-active --quiet adphone-bridge 2>/dev/null; then
+            error "自動起動のサービス（adphone-bridge）が動いています。BLE とシリアルを取り合うので、先に $0 service stop で止めてください"
+        fi
         BRIDGE_DIR="$(find_bridge_dir)" || error "ブリッジスクリプトが見つかりません（../ble_final_version または ../../ble）"
         BRIDGE="$BRIDGE_DIR/adphone_ble_lpwa_bridge.py"
 
@@ -540,17 +543,26 @@ PYEOF
                 info "  Bridge  : $BRIDGE"
                 sudo tee "$SVC_FILE" > /dev/null << EOF
 [Unit]
-Description=Adphone BLE-LPWA Ad-hoc Bridge
-After=bluetooth.target
-Wants=bluetooth.target
+Description=ADREN BLE-LPWA bridge (v2 mesh)
+After=bluetooth.service
+Wants=bluetooth.service
+# BLE やシリアルの準備が遅れて起動に失敗しても、何度でも再試行する
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 User=root
 WorkingDirectory=$SCRIPT_DIR
+# ログをすぐ journal に出す（print の出力をためない）
+Environment=PYTHONUNBUFFERED=1
+# Bluetooth がソフトウェアでブロックされていると BLE の広告を登録できない（先頭の - は失敗しても続ける）
+ExecStartPre=-/usr/sbin/rfkill unblock bluetooth
 ExecStart=$VENV_PY -B $BRIDGE
 Restart=on-failure
 RestartSec=10
+# Ctrl+C と同じ SIGINT で止め、BLE サーバーとメッシュのスレッドを片付けさせる
+KillSignal=SIGINT
+TimeoutStopSec=15
 StandardOutput=journal
 StandardError=journal
 
@@ -561,6 +573,8 @@ EOF
                 sudo systemctl enable "$SVC"
                 sudo systemctl start  "$SVC"
                 success "サービス登録完了 → 電源 ON で自動起動します"
+                info "ログ: $0 service log / 状態: $0 service status"
+                info "手動で ./lpwa.sh bridge を動かすときは、先に $0 service stop で止めること（BLE とシリアルを取り合うため）"
                 echo ""
                 sudo systemctl status "$SVC" --no-pager
                 ;;
