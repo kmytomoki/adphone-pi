@@ -24,12 +24,14 @@ from __future__ import annotations
 
 import inspect
 import math
+import os
 import random
 from dataclasses import dataclass, field
 from typing import Callable
 
 from mesh import ROUTERS
 from mesh.core import NodeContext
+from mesh.explog import ExpLog
 from mesh.identity import AnnounceInfo, Identity
 from mesh.nodedb import NodeDB
 
@@ -172,7 +174,7 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
                  with_records: bool = False, store_forward: str = "off",
                  retry_base: float = 300.0, retry_max: float = 3600.0,
                  hold_sec: float = 24 * 3600, drain: float | None = None,
-                 prekeyed: bool | None = None) -> dict:
+                 prekeyed: bool | None = None, event_log_dir: str | None = None) -> dict:
     """シナリオを 1 回実行して集計結果を返す。
 
     routers       : 直接届く相手が多い順に、この台数を ROUTER 役にする（役割を持つルーティングのみ）
@@ -188,6 +190,8 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
                     途絶の長さ + 送り直しの間隔より長くする
     prekeyed      : True なら全ノードが互いの鍵を知った状態で始める（実機の「鍵交換済み」と同じ条件）。
                     None ならシナリオの prekeyed。鍵を持つルーター（managed_v2 / routed_v2）のみ
+    event_log_dir : 指定すると、実機と同じ形式のイベントログ（mesh/explog.py）を
+                    <event_log_dir>/<scenario>-<router>-s<seed>/<ノード>.jsonl に書く
     """
     if store_forward not in STORE_FORWARD:
         raise ValueError("store_forward は {} のいずれか（現在 {}）".format(
@@ -220,6 +224,9 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
 
         def on_event(event: str, info: dict) -> None:
             holder["sim"].metrics.on_router_event(addr, event, info, holder["sim"].now)
+            explog = holder["sim"].nodes[addr].explog
+            if explog is not None:
+                explog.router_event(event, info)
             if "harness" in holder:
                 holder["harness"].forward_event(addr, event, info)
         return {**rparams, "on_event": on_event}
@@ -244,6 +251,13 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
     holder["sim"] = sim
     if keyed:
         _share_keys(sim)
+    run_id = None
+    if event_log_dir:
+        run_id = "{}-{}-s{}".format(scenario.name, router, seed)
+        _attach_explogs(sim, event_log_dir, run_id, params, scenario=scenario.name, router=router,
+                        seed=seed, run_no=run_no, store_forward=store_forward, prekeyed=keyed,
+                        cut_mode=cmode,
+                        faults=[_fault_desc(f) for f in list(scenario.faults) + list(faults or [])])
     harness = None
     if store_forward != "off":
         harness = holder["harness"] = GatewayHarness(sim, store_forward, retry_base=retry_base,
@@ -311,6 +325,9 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
 
     sim.run(end)
     outbox_info = harness.finalize() if harness is not None else {}
+    for node in sim.nodes.values():
+        if node.explog is not None:
+            node.explog.close()
     result = sim.metrics.summary(duration=end, ttl=reach, taus=taus)
     result.update(outbox_info)
     result.update({
@@ -325,6 +342,7 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
         "stopped_nodes": stopped,
         "faults": [_fault_desc(f) for f in all_faults],
         "prekeyed": keyed,
+        "event_log": os.path.join(event_log_dir, run_id) if run_id else None,
         "store_forward": store_forward,
         "outbox": ({"retry_base": retry_base, "retry_max": retry_max, "hold_sec": hold_sec}
                    if store_forward == "on" else None),
@@ -354,6 +372,17 @@ def _send(sim: Simulator, src: int, dest: int, payload: bytes,
         return
     key = node.router.send(dest, payload)
     sim.metrics.on_origin(key, record)
+
+
+def _attach_explogs(sim: Simulator, base_dir: str, run_id: str, params: RadioParams, **header) -> None:
+    """各ノードに実機と同じ形式のログ（mesh/explog.py）を付ける。時刻はすべて仮想時刻。"""
+    for addr, node in sim.nodes.items():
+        node.explog = ExpLog(os.path.join(base_dir, run_id, "{}.jsonl".format(addr)), addr, run_id,
+                             wall=lambda: sim.now, mono=lambda: sim.now, airtime=params.airtime,
+                             sf=params.sf, bw_hz=params.bw_hz, program="sim", **header)
+        node.explog.attach(node)
+    # 再起動したノードは、新しい Router の情報を書いて stats の定期記録をやり直す
+    sim.restart_hooks.append(lambda node: node.explog.attach(node))
 
 
 def _share_keys(sim: Simulator) -> None:

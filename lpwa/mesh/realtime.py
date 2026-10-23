@@ -59,8 +59,9 @@ class RealtimeNode:
                  address: int | None = None,
                  on_deliver: Callable[[Delivery], None] | None = None,
                  clock: Callable[[], float] = time.monotonic,
-                 rng: random.Random | None = None):
+                 rng: random.Random | None = None, explog=None):
         self.port = port
+        self.explog = explog       # mesh/explog.py の ExpLog（None なら何も記録しない）
         self.address = address if address is not None else getattr(port, "address")
         self._clock = clock
         self._rng = rng or random.Random()
@@ -84,9 +85,13 @@ class RealtimeNode:
         return timer
 
     def transmit(self, pkt: bytes, meta: TxMeta) -> None:
+        if self.explog is not None:
+            self.explog.tx(pkt, meta)
         self.port.send(pkt)
 
     def deliver(self, delivery: Delivery) -> None:
+        if self.explog is not None:
+            self.explog.deliver(delivery)
         if self._on_deliver:
             self._on_deliver(delivery)
 
@@ -114,7 +119,10 @@ class RealtimeNode:
             wait = min(wait, max(0.0, self._timers[0][0] - self.now()))
         pkt = self.port.recv(wait)
         if pkt:
-            self.router.on_receive(pkt, self.port.last_rssi)
+            rssi = self.port.last_rssi
+            if self.explog is not None:
+                self.explog.rx(pkt, rssi)
+            self.router.on_receive(pkt, rssi)
         self._run_posted()
         self._run_due_timers()
 

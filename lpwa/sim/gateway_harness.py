@@ -24,6 +24,7 @@ import logging
 
 from mesh import bleproto as B
 from mesh.core import Delivery, MessageKey
+from mesh.explog import LoggingStore
 from mesh.gateway import MeshGateway
 from mesh.store import Store
 
@@ -88,7 +89,10 @@ class GatewayHarness:
         addr = node.address
         store = self.stores.get(addr)
         if store is None:
-            store = self.stores[addr] = Store(":memory:", hold_sec=self.hold_sec)
+            explog = getattr(node, "explog", None)     # --event-log のときは送信箱の変化も記録する
+            store = (LoggingStore(explog, ":memory:", hold_sec=self.hold_sec) if explog is not None
+                     else Store(":memory:", hold_sec=self.hold_sec))
+            self.stores[addr] = store
         gw = MeshGateway(node, _RouterTap(self, node.router), store, notify=lambda chunk: None,
                          retry_base=self.retry_base, retry_max=self.retry_max,
                          wall=lambda: self.sim.now)

@@ -53,6 +53,7 @@ class SimNode:
         self.alive = True
         self.gen = 0               # 再起動のたびに増える
         self.router = None
+        self.explog = None         # mesh/explog.py の ExpLog（--event-log のときだけ）
         self._rng = rng
         self._txq: deque[tuple[bytes, TxMeta]] = deque()
         self._busy = False
@@ -72,10 +73,14 @@ class SimNode:
     def transmit(self, pkt: bytes, meta: TxMeta) -> None:
         if not self.alive:
             return
+        if self.explog is not None:
+            self.explog.tx(pkt, meta)      # 実機（RealtimeNode.transmit）と同じ時点で記録する
         self._txq.append((pkt, meta))
         self._kick()
 
     def deliver(self, delivery: Delivery) -> None:
+        if self.explog is not None:
+            self.explog.deliver(delivery)
         self.sim.metrics.on_deliver(self.address, delivery, self.sim.now)
         for hook in self.sim.deliver_hooks:
             hook(self.address, delivery)
@@ -140,6 +145,8 @@ class SimNode:
 
     def _on_air_rx(self, pkt: bytes, rssi: int, gen: int) -> None:
         if self.alive and self.gen == gen:
+            if self.explog is not None:
+                self.explog.rx(pkt, rssi)
             self.router.on_receive(pkt, rssi)
 
 

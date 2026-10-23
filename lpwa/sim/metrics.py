@@ -10,36 +10,17 @@
 """
 from __future__ import annotations
 
-import struct
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from mesh.core import Delivery, MessageKey, TxMeta
+# 実験 ID（本文の先頭 10 バイト）は実機のログ（mesh/explog.py）と共通
+from mesh.explog import EXP_ID_LEN, EXP_MAGIC, exp_payload, parse_exp_id  # noqa: F401
 
 BROADCAST_ADDR = 0xFFFF
 
 # 締切つき到達率の締切（秒）の既定値
 DEFAULT_TAUS = (30.0, 120.0, 600.0, 3600.0)
-
-# 実験 ID: b"EX" + 試行番号(2B) + 送信元(2B) + 連番(4B) = 10 バイト
-EXP_MAGIC = b"EX"
-_EXP = struct.Struct("!2sHHI")
-EXP_ID_LEN = _EXP.size
-
-
-def exp_payload(run_no: int, src: int, seq: int, body: bytes) -> bytes:
-    """body の先頭 EXP_ID_LEN バイトを実験 ID で置き換える（長さは変えない）。"""
-    if len(body) < EXP_ID_LEN:
-        raise ValueError("本文が短すぎて実験 ID を埋め込めません（{} バイト以上）".format(EXP_ID_LEN))
-    return _EXP.pack(EXP_MAGIC, run_no & 0xFFFF, src & 0xFFFF, seq & 0xFFFFFFFF) + body[EXP_ID_LEN:]
-
-
-def parse_exp_id(payload: bytes) -> tuple[int, int, int] | None:
-    """本文から (試行番号, 送信元, 連番) を取り出す。実験 ID がなければ None。"""
-    if len(payload) < EXP_ID_LEN or payload[:2] != EXP_MAGIC:
-        return None
-    _, run_no, src, seq = _EXP.unpack_from(payload)
-    return run_no, src, seq
 
 
 @dataclass

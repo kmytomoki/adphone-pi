@@ -605,16 +605,25 @@ def _start_mesh() -> threading.Thread:
     global _mesh_node, _gateway, _ble_out
     import os as _os
     from mesh.config import load_mesh_config, make_router_factory
+    from mesh.explog import ExpLog, LoggingStore
     from mesh.gateway import MeshGateway
     from mesh.realtime import E220Port, RealtimeNode
     from mesh.store import Store
 
     mc = load_mesh_config(lora_e220_b.load_config_parser(), lora_e220_b.CONFIG_PATH)
     mc.address = lora_e220_b.SELF_ADDRESS          # --self-address を反映
-    factory, identity, _ = make_router_factory(mc, on_event=_mesh_on_event)
-    _mesh_node = RealtimeNode(E220Port(), factory, address=mc.address, on_deliver=_mesh_on_deliver)
+    # 実験用のログ（環境変数 ADREN_EXPLOG_DIR があるときだけ。なければ今までと同じ）
+    explog = ExpLog.for_config(mc, lora_e220_b.CONFIG_PATH, "bridge")
+    on_event = explog.wrap_event(_mesh_on_event) if explog else _mesh_on_event
+    factory, identity, _ = make_router_factory(mc, on_event=on_event)
+    _mesh_node = RealtimeNode(E220Port(), factory, address=mc.address, on_deliver=_mesh_on_deliver,
+                              explog=explog)
     _ble_out = asyncio.Queue()
-    store = Store(_os.path.join(mc.state_dir, "store.db"))
+    store_path = _os.path.join(mc.state_dir, "store.db")
+    store = LoggingStore(explog, store_path) if explog else Store(store_path)
+    if explog:
+        explog.attach(_mesh_node)
+        logger.info("[EXPLOG] 実験用ログ: %s", explog.path)
     _gateway = MeshGateway(
         _mesh_node, _mesh_node.router, store, _ble_notify_from_mesh,
         info={"name": mc.node_name, "routing": mc.routing, "hop_limit": mc.hop_limit,

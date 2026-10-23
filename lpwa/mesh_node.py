@@ -27,6 +27,7 @@ import lora_e220_b
 from mesh import packet as P
 from mesh.config import load_mesh_config, make_router_factory
 from mesh.core import Delivery
+from mesh.explog import ExpLog
 from mesh.realtime import E220Port, RealtimeNode
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
@@ -59,12 +60,19 @@ def _on_deliver(d: Delivery) -> None:
 
 def main() -> int:
     mc = load_mesh_config(lora_e220_b.load_config_parser(), lora_e220_b.CONFIG_PATH)
-    factory, identity, nodedb = make_router_factory(mc, on_event=_on_event)
-    node = RealtimeNode(E220Port(), factory, address=mc.address, on_deliver=_on_deliver)
+    # 実験用のログ（環境変数 ADREN_EXPLOG_DIR があるときだけ。mesh/explog.py）
+    explog = ExpLog.for_config(mc, lora_e220_b.CONFIG_PATH, "mesh_node")
+    on_event = explog.wrap_event(_on_event) if explog else _on_event
+    factory, identity, nodedb = make_router_factory(mc, on_event=on_event)
+    node = RealtimeNode(E220Port(), factory, address=mc.address, on_deliver=_on_deliver,
+                        explog=explog)
     router = node.router
     log.info("自ノード 0x%04X  役割=%s  経路=%s  hop_limit=%d  指紋=%s  グループ鍵=%s",
              mc.address, mc.role, mc.routing, mc.hop_limit, identity.fingerprint,
              "あり" if mc.group_key else "なし")
+    if explog:
+        explog.attach(node)
+        log.info("[EXPLOG] 実験用ログ: %s", explog.path)
 
     stop = threading.Event()
     loop = threading.Thread(target=node.run_forever, args=(stop,),
@@ -127,6 +135,8 @@ def main() -> int:
             node.post(lambda d=dest, t=rest: send(d, t))
     stop.set()
     loop.join(timeout=2)
+    if explog:
+        explog.close()
     return 0
 
 
