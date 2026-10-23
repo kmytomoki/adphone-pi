@@ -192,18 +192,23 @@ class ExpLog:
                     key_msg_id=key.msg_id if key else None, len=len(pkt),
                     airtime_est=self._airtime(len(pkt)), **f)
 
-    def rx(self, pkt: bytes, rssi: int | None, dropped: bool = False) -> None:
+    def rx(self, pkt: bytes, rssi: int | None, dropped: bool = False, cut: str | None = None) -> None:
+        """受信。dropped=True は論理的な遮断（mesh/linkfilter.py）で捨てたもの（cut に理由）。
+
+        捨てたパケットは「見た」扱いにしない（あとで本当に届いた同じパケットを初回として記録するため）。
+        """
         f = _pkt_fields(pkt)
         if not f.get("decoded", True):
             self._write("rx_bad", len=len(pkt), rssi=rssi, dropped=dropped)
             return
         key = f.pop("_key")
         first = key not in self._seen
-        if first:
+        if first and not dropped:
             self._seen[key] = None
             if len(self._seen) > _SEEN_MAX:
                 self._seen.popitem(last=False)
-        self._write("rx", len=len(pkt), rssi=rssi, first_seen=first, dropped=dropped, **f)
+        extra = {"cut": cut} if dropped else {}
+        self._write("rx", len=len(pkt), rssi=rssi, first_seen=first, dropped=dropped, **extra, **f)
 
     def deliver(self, d: Delivery) -> None:
         exp = parse_exp_id(d.payload)

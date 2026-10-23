@@ -38,10 +38,11 @@ from mesh.config import MeshConfig, load_mesh_config, make_router_factory  # noq
 from mesh.core import Delivery, MessageKey  # noqa: E402
 from mesh.explog import ExpLog, LoggingStore, parse_exp_id, redact_setting  # noqa: E402
 from mesh.gateway import MeshGateway  # noqa: E402
+from mesh.linkfilter import FilteredPort  # noqa: E402
 from mesh.realtime import RealtimeNode  # noqa: E402
-from tools.exp_common import (ExpConfig, Send, estimate_origin_airtime, exp_body,  # noqa: E402
-                              load_exp_config, make_schedule, method_settings, msg_chunks,
-                              outbox_params)
+from tools.exp_common import (ExpConfig, Send, compile_topology, estimate_origin_airtime,  # noqa: E402
+                              exp_body, load_exp_config, make_schedule, method_settings,
+                              msg_chunks, outbox_params, run_horizon, topology_warnings)
 
 log = logging.getLogger("exp_node")
 
@@ -117,6 +118,15 @@ class ExperimentNode:
         self._ready_logged = False
         self._app_id = 0
         self.gateway: MeshGateway | None = None
+        self.base = self._base_time()
+
+        # 論理的なリンク遮断（P1-1）: E220Port → FilteredPort → _AnnounceWatch → RealtimeNode
+        self.filter: FilteredPort | None = None
+        if cfg.topology:
+            allowed, schedule = compile_topology(cfg, self.base, run_horizon(cfg, self.base))
+            port = self.filter = FilteredPort(port, self.addr, allowed, schedule, clock=wall,
+                                              explog=self.explog)
+            self._note_topology(allowed, schedule)
 
         factory, self.identity, self.nodedb = make_router_factory(
             self.mc, on_event=self.explog.wrap_event(self._on_event))
@@ -137,7 +147,7 @@ class ExperimentNode:
         if self.gateway is not None:
             self.gateway.start()        # 起動し直したときは Store.recover() で送り直しに回る
         self.router.announce()          # 今回の方式の役割を隣に伝える
-        base = self._base_time()
+        base = self.base
         now = self._wall()
         schedule = make_schedule(self.cfg)
         own = [s for s in schedule if s.src == self.addr]
@@ -160,6 +170,16 @@ class ExperimentNode:
         log.info("[EXP] %s  方式=%s  役割=%s  経路=%s  hop_limit=%d  送信 %d 件  開始まで %.0f 秒  終了まで %.0f 秒",
                  self.cfg.run_id, self.cfg.method, self.mc.role, self.mc.routing, self.mc.hop_limit,
                  len(own) - len(skipped), max(0.0, base - now), max(0.0, end - now))
+
+    def _note_topology(self, allowed, schedule) -> None:
+        nodes = self.cfg.all_nodes()
+        neighbors = [b for b in nodes if b != self.addr
+                     and (allowed is None or frozenset((self.addr, b)) in allowed)]
+        outages = {b: schedule.down_spans(self.addr, b) for b in neighbors} if schedule else {}
+        self.explog.note("topology", neighbors=neighbors, cut_mode="filter", base=self.base,
+                         outages={str(b): s for b, s in outages.items() if s})
+        for w in topology_warnings(self.cfg):
+            log.warning("[EXP] %s", w)
 
     def _base_time(self) -> float:
         """送信の基準時刻。設定になければ最初の起動で決めて run_dir に残す（再起動しても同じ）。"""
@@ -225,6 +245,8 @@ class ExperimentNode:
     def close(self) -> None:
         if not self.finished:
             self.finished = True
+            if self.filter is not None:
+                self.explog.note("filter", **self.filter.counters)
             self.explog.close()
 
 
@@ -247,6 +269,14 @@ def _describe(cfg: ExpConfig, addr: int, sf: int, bw_hz: int, budget: float | No
     lines += ["  seq={:3d}  +{:8.1f} 秒  → {}".format(s.seq, s.offset, s.dest) for s in own]
     lines.append("自分のメッセージだけの送信時間の見積もり: {:.1f} 秒/時（中継・再送・ACK を含まない下限）"
                  .format(est))
+    if cfg.topology:
+        allowed, sched = compile_topology(cfg, 0.0, run_horizon(cfg, 0.0))
+        nb = [b for b in cfg.all_nodes() if b != addr and (allowed is None or frozenset((addr, b)) in allowed)]
+        lines.append("論理的なリンク遮断: 隣 = {}{}".format(nb, "（全員）" if allowed is None else ""))
+        for b in nb:      # トポロジにないリンクの途絶は意味がないので出さない
+            for t0, t1 in (sched.down_spans(addr, b) if sched else []):
+                lines.append("  {}–{} の途絶: 送信開始から +{:.1f}〜+{:.1f} 秒".format(addr, b, t0, t1))
+        lines += ["警告: " + w for w in topology_warnings(cfg)]
     if budget and est > BUDGET_WARN_RATIO * budget:
         lines.append("警告: 送信予算 {:.0f} 秒/時の {:.0f}% を超えています".format(budget, BUDGET_WARN_RATIO * 100))
     return lines

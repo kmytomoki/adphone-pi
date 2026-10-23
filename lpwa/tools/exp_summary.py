@@ -64,6 +64,8 @@ def summarize(run_dir: str) -> dict:
     skipped: dict[int, list[int]] = {}
     ready: dict[int, dict] = {}
     tx_by_kind: Counter = Counter()
+    dropped: dict[int, Counter] = defaultdict(Counter)
+    leaks: Counter = Counter()
     warnings: list[str] = []
     method = None
     for path in files:
@@ -71,10 +73,18 @@ def summarize(run_dir: str) -> dict:
         node = next((ln.get("node") for ln in lines if "node" in ln), None)
         for g in _seq_gaps(lines):
             warnings.append("ノード {}: {}".format(node, g))
+        allowed = None
         for ln in lines:
             ev = ln.get("event")
             if ev == "header":
                 method = method or ln.get("method")
+                links = ((ln.get("exp_config") or {}).get("topology") or {}).get("links")
+                allowed = None if links is None else {frozenset(l) for l in links}
+            elif ev == "rx" and ln.get("dropped"):
+                dropped[node][ln.get("cut")] += 1
+            elif ev == "rx" and allowed is not None and ln.get("last_hop") not in (None, node) \
+                    and frozenset((ln["last_hop"], node)) not in allowed:
+                leaks[node] += 1          # 遮断したはずのリンクから捨てられずに通った
             elif ev == "submit" and ln.get("exp_id"):
                 exp = tuple(ln["exp_id"])
                 if ln.get("resend"):
@@ -111,8 +121,11 @@ def summarize(run_dir: str) -> dict:
             "latency_max": lat[-1] if lat else None,
             "not_sent": sum(1 for e in exps if not submits[e]["sent"] and not resends[e]),
         }
+    for node, n in sorted(leaks.items()):
+        warnings.append("ノード {}: topology.links にないリンクから {} 件のパケットが捨てられずに通った".format(node, n))
     return {"run_dir": run_dir, "method": method, "nodes": len(files), "flows": flows,
-            "skipped": skipped, "ready": ready, "tx_by_kind": dict(tx_by_kind), "warnings": warnings,
+            "skipped": skipped, "ready": ready, "tx_by_kind": dict(tx_by_kind),
+            "dropped": {str(n): dict(c) for n, c in sorted(dropped.items())}, "warnings": warnings,
             "note": "遅延はノードの時計の差（時刻同期の前は参考値）"}
 
 
@@ -123,6 +136,8 @@ def _print(s: dict) -> None:
         print("  {:>9}  到達 {:3d}/{:3d}（{:5.1f}%）  重複 {}  送り直し {}  遅延 中央値/最大 {}".format(
             name, f["delivered"], f["submitted"], f["pdr"] * 100, f["duplicates"], f["resends"], lat))
     print("  送信の種類別: {}".format(s["tx_by_kind"]))
+    for node, c in s["dropped"].items():
+        print("  ノード {} が論理的な遮断で捨てた: {}".format(node, c))
     for node, seqs in s["skipped"].items():
         print("  ノード {} は再起動で {} 件を送らなかった: {}".format(node, len(seqs), seqs))
     for w in s["warnings"]:

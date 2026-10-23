@@ -49,9 +49,19 @@ class ExpConfig:
     start_at: float | None = None     # 送信の基準時刻（時計の秒）。None なら起動から warmup 後
     hop_limit: int = 3
     outbox: dict = field(default_factory=dict)        # retry_base / retry_max / hold_sec（M4）
+    # 論理的なリンク遮断（P1-1, mesh/linkfilter.py）。空ならなし:
+    #   {"links": [[1, 2], [2, 3]], "outages": [sim/faults.py の書き方], "seed": 1, "cut_mode": "filter"}
+    topology: dict = field(default_factory=dict)
+
+    def topology_links(self) -> list[tuple[int, int]] | None:
+        links = self.topology.get("links")
+        return None if links is None else [tuple(int(x) for x in l) for l in links]
 
     def all_nodes(self) -> list[int]:
-        return sorted({a for f in self.flows for a in f} | set(self.relays) | set(self.peers))
+        nodes = {a for f in self.flows for a in f} | set(self.relays) | set(self.peers)
+        for link in self.topology_links() or []:
+            nodes |= set(link)
+        return sorted(nodes)
 
     def peers_of(self, addr: int) -> list[int]:
         return [a for a in (self.peers or self.all_nodes()) if a != addr]
@@ -92,7 +102,82 @@ def parse_exp_config(data: dict) -> ExpConfig:
     unknown_ob = set(cfg.outbox) - {"retry_base", "retry_max", "hold_sec"}
     if unknown_ob:
         raise ValueError("outbox に知らない項目があります: {}".format(", ".join(sorted(unknown_ob))))
+    _check_topology(cfg)
     return cfg
+
+
+def _check_topology(cfg: ExpConfig) -> None:
+    topo = cfg.topology
+    if not topo:
+        return
+    unknown = set(topo) - {"links", "outages", "seed", "cut_mode"}
+    if unknown:
+        raise ValueError("topology に知らない項目があります: {}".format(", ".join(sorted(unknown))))
+    if topo.get("cut_mode", "filter") != "filter":
+        raise ValueError("実機の topology の cut_mode は filter だけ（受信側で捨てる）")
+    links = topo.get("links")
+    if links is not None:
+        for link in links:
+            if len(link) != 2 or int(link[0]) == int(link[1]):
+                raise ValueError("topology.links は [[a, b], ...]（a と b は別のノード）: {!r}".format(link))
+    from sim.faults import NodeStop, load_faults
+    faults = load_faults(topo.get("outages", []))
+    if any(isinstance(f, NodeStop) for f in faults):
+        raise ValueError("topology.outages に node_stop は書けません（ノードの停止は実験用ノードを止めて起動し直す）")
+    # 宛先の解決（"isolate:N"・知らないノード）もここで確かめる
+    compile_topology(cfg, base=0.0, horizon=cfg.mean_interval * cfg.messages * 10 + cfg.drain)
+
+
+def compile_topology(cfg: ExpConfig, base: float, horizon: float):
+    """(届いてよいリンク or None, 途絶の時刻表 or None)。時刻表は sim/faults.py で作る。
+
+    base は送信の基準時刻（シミュレータの「ウォームアップの終わり」と同じ意味）。同じ種なら
+    ランダムな断続もシミュレーションと同じ時刻になる。
+    """
+    from sim.faults import compile_faults, load_faults
+    if not cfg.topology:
+        return None, None
+    nodes = cfg.all_nodes()
+    links = cfg.topology_links()
+    allowed = None if links is None else {frozenset(l) for l in links}
+
+    def neighbors(a: int) -> list[int]:
+        return [b for b in nodes if b != a and (allowed is None or frozenset((a, b)) in allowed)]
+
+    faults = load_faults(cfg.topology.get("outages", []))
+    if not faults:
+        return allowed, None
+    seed = cfg.topology.get("seed", cfg.schedule_seed)
+    schedule = compile_faults(faults, nodes, neighbors, lambda n, ex: None, base=base,
+                              horizon=horizon, seed=seed)
+    return allowed, schedule
+
+
+def run_horizon(cfg: ExpConfig, base: float) -> float:
+    """試行の終わりの時刻（最後の送信 + drain）。"""
+    return base + make_schedule(cfg)[-1].offset + cfg.drain
+
+
+def topology_warnings(cfg: ExpConfig) -> list[str]:
+    """topology.links で、送信元から宛先へ届く道がない流れ（M0 の確認などで意図的なこともある）。"""
+    links = cfg.topology_links()
+    if links is None:
+        return []
+    adj: dict[int, set[int]] = {}
+    for a, b in links:
+        adj.setdefault(a, set()).add(b)
+        adj.setdefault(b, set()).add(a)
+    out = []
+    for src, dest in cfg.flows:
+        seen, stack = {src}, [src]
+        while stack:
+            for b in adj.get(stack.pop(), ()):
+                if b not in seen:
+                    seen.add(b)
+                    stack.append(b)
+        if dest not in seen:
+            out.append("topology.links では {} から {} へ届く道がありません".format(src, dest))
+    return out
 
 
 def load_exp_config(path: str) -> ExpConfig:

@@ -1,0 +1,18 @@
+{
+  "run_id": "T2-M4-desk-outage-r01",
+  "run_no": 12,
+  "method": "M4",
+  "flows": [[1, 4]],
+  "peers": [1, 2, 3, 4],
+  "messages": 20,
+  "mean_interval": 30,
+  "payload_len": 30,
+  "schedule_seed": 1,
+  "warmup": 120,
+  "drain": 1800,
+  "outbox": {"retry_base": 300, "retry_max": 3600},
+  "topology": {
+    "links": [[1, 2], [1, 3], [2, 4], [3, 4]],
+    "outages": [{"type": "link_outage", "links": "isolate:4", "start": 60, "duration": 600}]
+  }
+}

@@ -281,6 +281,103 @@ class ExperimentRunTest(unittest.TestCase):
         self.assertTrue(any("9" in w for w in s["warnings"]))
 
 
+# ─── 論理的なリンク遮断（P1-1） ─────────────────────────────────────────────
+def _all_pairs(nodes):
+    return [(a, b) for i, a in enumerate(nodes) for b in nodes[i + 1:]]
+
+
+class TopologyTest(unittest.TestCase):
+    """偽の無線では全員が互いに届く（机上と同じ）。トポロジは遮断表だけで作る。"""
+
+    def test_line_by_filter(self):
+        topo = {"links": [[1, 2], [2, 3]]}
+        m0 = _Lab(self, _cfg(method="M0", topology=topo), [1, 2, 3], _all_pairs([1, 2, 3]))
+        m0.run(2000)
+        self.assertEqual(summarize(m0.run_dir)["flows"]["1->3"]["pdr"], 0.0)   # 電波は届くが論理的に切れている
+        m2 = _Lab(self, _cfg(method="M2", topology=topo), [1, 2, 3], _all_pairs([1, 2, 3]))
+        m2.run(2000)
+        s = summarize(m2.run_dir)
+        self.assertEqual(s["flows"]["1->3"]["pdr"], 1.0)
+        self.assertGreater(s["dropped"]["1"].get("masked", 0), 0)
+        dropped_from_3 = [l for l in m2.lines(1) if l["event"] == "rx" and l["dropped"]
+                          and l["last_hop"] == 3]
+        self.assertTrue(dropped_from_3)
+        self.assertEqual([w for w in s["warnings"] if "捨てられずに" in w], [])
+        topo_note = [l for l in m2.lines(2) if l["event"] == "topology"][0]
+        self.assertEqual(topo_note["neighbors"], [1, 3])
+        filt = [l for l in m2.lines(1) if l["event"] == "filter"][0]
+        self.assertGreater(filt["masked"], 0)
+
+    def test_diamond_m1_by_filter(self):
+        cfg = _cfg(method="M1", relays=[2], flows=[[1, 4]], topology={"links": DIAMOND4})
+        lab = _Lab(self, cfg, [1, 2, 3, 4], _all_pairs([1, 2, 3, 4]))
+        lab.run(2000)
+        self.assertEqual(summarize(lab.run_dir)["flows"]["1->4"]["pdr"], 1.0)
+        self.assertFalse([l for l in lab.lines(3) if l["event"] == "tx" and l["kind"] == "relay"])
+
+    def test_outage_by_filter_and_m4(self):
+        topo = {"links": [[1, 2], [2, 3]],
+                "outages": [{"type": "link_outage", "links": [[2, 3]], "start": 0, "duration": 600}]}
+        cfg = _cfg(method="M4", messages=3, drain=1500, topology=topo,
+                   outbox={"retry_base": 60, "retry_max": 120})
+        lab = _Lab(self, cfg, [1, 2, 3], _all_pairs([1, 2, 3]))
+        lab.run(5000)
+        s = summarize(lab.run_dir)
+        self.assertEqual(s["flows"]["1->3"]["pdr"], 1.0)
+        self.assertGreater(s["flows"]["1->3"]["resends"], 0)
+        self.assertGreater(s["dropped"]["3"].get("outage", 0), 0)
+        # 2 と 3 は同じ途絶の区間を持つ（両端で捨てる）
+        n2 = [l for l in lab.lines(2) if l["event"] == "topology"][0]["outages"]["3"]
+        n3 = [l for l in lab.lines(3) if l["event"] == "topology"][0]["outages"]["2"]
+        self.assertEqual(n2, n3)
+        self.assertEqual(n2, [[_WALL0 + 120.0, _WALL0 + 720.0]])
+
+    def test_random_outage_matches_simulator(self):
+        from sim.faults import RandomLinkOutage, compile_faults
+        from tools.exp_common import compile_topology
+        topo = {"links": [[1, 2], [2, 3]], "seed": 7,
+                "outages": [{"type": "random_link_outage", "links": "all", "mean_up": 300, "mean_down": 120}]}
+        cfg = _cfg(topology=topo)
+        _, a = compile_topology(cfg, 500.0, 5000.0)
+        allowed = {frozenset(l) for l in topo["links"]}
+        b = compile_faults([RandomLinkOutage("all", 300, 120)], [1, 2, 3],
+                           lambda n: [m for m in (1, 2, 3) if m != n and frozenset((n, m)) in allowed],
+                           lambda n, ex: None, base=500.0, horizon=5000.0, seed=7)
+        for link in [(1, 2), (2, 3), (1, 3)]:
+            self.assertEqual(a.down_spans(*link), b.down_spans(*link))
+        self.assertTrue(a.down_spans(1, 2))
+        self.assertEqual(a.down_spans(1, 3), [])          # トポロジにないリンクは "all" に入らない
+
+    def test_topology_validation(self):
+        with self.assertRaises(ValueError):
+            _cfg(topology={"links": [[1, 1]]})
+        with self.assertRaises(ValueError):
+            _cfg(topology={"outages": [{"type": "node_stop", "node": 2, "at": 0}]})
+        with self.assertRaises(ValueError):
+            _cfg(topology={"cut_mode": "blackout"})
+        with self.assertRaises(ValueError):
+            _cfg(topology={"outages": [{"type": "link_outage", "links": "isolate:9", "start": 0, "duration": 1}]})
+        with self.assertRaises(ValueError):
+            _cfg(topology={"colour": 1})
+        from tools.exp_common import topology_warnings
+        self.assertTrue(topology_warnings(_cfg(topology={"links": [[1, 2]]})))
+        self.assertFalse(topology_warnings(_cfg(topology={"links": [[1, 2], [2, 3]]})))
+        self.assertTrue(any("途絶" in l for l in _describe(_cfg(topology={
+            "links": [[1, 2], [2, 3]],
+            "outages": [{"type": "link_outage", "links": "isolate:3", "start": 5, "duration": 10}]}),
+            3, 7, 125_000, None)))
+
+    def test_summary_warns_on_leak(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "3.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"node": 3, "seq": 0, "t_wall": 0, "event": "header",
+                                    "exp_config": {"topology": {"links": [[1, 2], [2, 3]]}}}) + "\n")
+                f.write(json.dumps({"node": 3, "seq": 1, "t_wall": 0, "event": "rx", "dropped": False,
+                                    "last_hop": 1}) + "\n")
+            s = summarize(d)
+        self.assertTrue(any("捨てられずに" in w for w in s["warnings"]))
+
+
 # ─── CLI・安全策・集計 ───────────────────────────────────────────────────────
 class CliTest(unittest.TestCase):
     def _write(self, d, **kw):
