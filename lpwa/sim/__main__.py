@@ -127,6 +127,8 @@ def main(argv: list[str] | None = None) -> int:
         }
         desc = "hop_limit={}  slots/neighbor={}  rssi_span={}  cancel={}  routers={}".format(
             args.hop_limit, args.slots_per_neighbor, args.rssi_span, args.cancel, args.routers)
+    if args.prekeyed and args.router == "flood_v1":
+        ap.error("--prekeyed は鍵を持つルーター（managed_v2 / routed_v2）でのみ使えます")
     if args.default_role or args.role:
         if args.router == "flood_v1":
             ap.error("--default-role / --role は v2 のルーター（managed_v2 / routed_v2）でのみ使えます")
