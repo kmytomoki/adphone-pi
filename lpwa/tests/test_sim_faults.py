@@ -3,15 +3,19 @@
 
     cd Raspberry/lpwa && python3 -m unittest discover -s tests -p "test_sim_faults.py" -v
 
-docs/research/implementation_tasks.md P0-1。
+docs/research/implementation_tasks.md P0-1（障害・指標）と P0-2（送信箱・T_r）。
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import random
 import sys
+import tempfile
 import unittest
+from dataclasses import replace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -294,6 +298,99 @@ class MetricsTest(unittest.TestCase):
         m.on_deliver(3, Delivery(1, 3, 10, exp_payload(0, 1, 0, bytes(30))), 1.0)
         s = m.summary(duration=200.0)
         self.assertEqual((s["unicast_delivery_pre_fault"], s["unicast_delivery_post_fault"]), (1.0, 0.0))
+
+
+class StoreForwardTest(unittest.TestCase):
+    """送信箱（MeshGateway + Store）をシミュレータに載せたとき（P0-2）。"""
+
+    def _run(self, sc, mode, faults=(), seed=1, drain=3600.0, **kw):
+        return run_scenario(sc, "routed_v2", seed, dict(_V2), faults=list(faults), store_forward=mode,
+                            drain=drain, with_records=True, **kw)
+
+    def test_long_outage_needs_store_and_forward(self):
+        sc = SCENARIOS["line3"]
+        cut = [LinkOutage("isolate:3", start=0, duration=600)]
+        off = self._run(sc, "off", cut)
+        noretry = self._run(sc, "noretry", cut)
+        on = self._run(sc, "on", cut)
+        self.assertEqual(off["unicast_delivery"], noretry["unicast_delivery"])   # 送信箱を通すだけでは同じ
+        self.assertLess(noretry["unicast_delivery"], 0.5)
+        self.assertEqual(on["unicast_delivery"], 1.0)
+        self.assertGreater(on["delivered_after_resend"], 0)
+        end_of_cut = sc.warmup + 600
+        for m in on["messages"]:
+            if m["resends"]:
+                self.assertGreaterEqual(m["sent_at"] + m["latency"], end_of_cut)   # 途絶が終わってから届く
+        # 送り直しは同じメッセージとして数える（分母は増えない）。その送信もそのメッセージのコストに入る
+        self.assertEqual(on["unicast_count"], sc.messages)
+        resent = [m for m in on["messages"] if m["resends"]]
+        self.assertTrue(all(m["tx_kinds"]["origin"] >= 2 for m in resent))
+        self.assertEqual(on["outbox_final_states"], {"delivered": sc.messages})
+        self.assertGreater(noretry["outbox_final_states"].get("waiting", 0), 0)
+
+    def test_short_outage_is_handled_by_router(self):
+        sc = SCENARIOS["line3"]
+        cut = [LinkOutage("isolate:3", start=0, duration=60)]
+        noretry, on = self._run(sc, "noretry", cut), self._run(sc, "on", cut)
+        self.assertEqual(on["resend_per_unicast"], 0.0)
+        self.assertEqual(on["give_up_count"], 0)
+        for k in ("unicast_delivery", "unicast_delivery_by_tau", "tx_per_delivered", "latency_p50"):
+            self.assertEqual(on[k], noretry[k], k)
+
+    def test_lost_ack_makes_app_level_duplicate(self):
+        """データは宛先に届いたが ACK が送信元に戻らない → 送り直しが別の msg_id で届き、重複になる。"""
+        sc = replace(SCENARIOS["line3"], messages=1)
+        t = self._run(sc, "on", drain=2400.0)["messages"][0]["sent_at"] - sc.warmup
+        r = self._run(sc, "on", [LinkOutage([(1, 2)], start=t + 0.5, duration=500)], drain=2400.0)
+        m = r["messages"][0]
+        self.assertEqual(m["delivery_counts"], {"3": 2})
+        self.assertEqual(r["dup_app_rate"], 1.0)
+        self.assertEqual(m["latency"], self._run(sc, "on", drain=2400.0)["messages"][0]["latency"])
+        # Router がアプリ層へ渡した回数と、宛先の受信箱に入った件数は一致する
+        self.assertEqual(r["inbox_unicast_rows"], 2)
+
+    def test_sender_restart_resends_from_store(self):
+        sc = replace(SCENARIOS["line3"], messages=1)
+        t = self._run(sc, "on", drain=2400.0)["messages"][0]["sent_at"] - sc.warmup
+        r = self._run(sc, "on", [LinkOutage([(2, 3)], start=t - 1, duration=100),
+                                 NodeStop(1, at=t + 5, down_for=30)], drain=2400.0)
+        m = r["messages"][0]
+        self.assertEqual(r["node_restarts"], 1)
+        self.assertEqual(m["resends"], 1)              # Store.recover() で送り直しに回った
+        self.assertIsNotNone(m["latency"])
+        self.assertGreater(m["sent_at"] + m["latency"], sc.warmup + t + 99)
+        self.assertEqual(r["outbox_final_states"], {"delivered": 1})
+
+    def test_give_up_time_is_measured(self):
+        sc = SCENARIOS["diamond4"]
+        r = self._run(sc, "noretry", [LinkOutage("isolate:4", start=0, duration=1e6)], drain=600.0)
+        self.assertEqual(r["give_up_count"], sc.messages)        # すべてのメッセージがあきらめで終わる
+        self.assertEqual(r["unicast_delivery"], 0.0)
+        self.assertTrue(30.0 < r["give_up_sec_p50"] <= r["give_up_sec_max"] < 1200.0)
+        self.assertEqual(set(r["give_up_by_hops"]), {"2"})
+
+    def test_off_mode_still_records_give_up(self):
+        sc = SCENARIOS["diamond4"]
+        off = run_scenario(sc, "routed_v2", 1, dict(_V2), faults=[LinkOutage("isolate:4", 0, 1e6)], drain=600)
+        self.assertEqual(off["give_up_count"], sc.messages)
+        self.assertIsNone(off["outbox"])
+
+    def test_bad_mode(self):
+        with self.assertRaises(ValueError):
+            run_scenario(SCENARIOS["line3"], "routed_v2", 1, dict(_V2), store_forward="maybe")
+
+    def test_cli(self):
+        from sim.__main__ import main
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "f.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump([{"type": "link_outage", "links": "isolate:3", "start": 0, "duration": 600}], f)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = main(["--router", "routed_v2", "--scenario", "line3", "--seeds", "1", "--faults", path,
+                           "--store-forward", "on", "--drain", "3600"])
+        self.assertEqual(rc, 0)
+        self.assertIn("送り直しで届いた", out.getvalue())
 
 
 if __name__ == "__main__":

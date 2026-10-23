@@ -33,6 +33,8 @@ from mesh.core import NodeContext
 
 from .engine import Simulator
 from .faults import Fault, compile_faults, resolve_stop_nodes
+from .gateway_harness import MODES as GW_MODES
+from .gateway_harness import GatewayHarness
 from .metrics import BROADCAST_ADDR, DEFAULT_TAUS, EXP_ID_LEN, MessageRecord, exp_payload
 from .radio import Medium, RadioParams
 
@@ -157,20 +159,33 @@ SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
 DEFAULT_SCENARIOS = ["line5", "grid9", "random20", "churn20"]
 
 
+STORE_FORWARD = ("off",) + GW_MODES
+
+
 def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
                  router_params: dict | None = None, radio: RadioParams | None = None,
                  routers: int = 0, faults: list[Fault] | None = None, run_no: int = 0,
                  taus: tuple[float, ...] = DEFAULT_TAUS, cut_mode: str | None = None,
-                 with_records: bool = False) -> dict:
+                 with_records: bool = False, store_forward: str = "off",
+                 retry_base: float = 300.0, retry_max: float = 3600.0,
+                 hold_sec: float = 24 * 3600, drain: float | None = None) -> dict:
     """シナリオを 1 回実行して集計結果を返す。
 
-    routers      : 直接届く相手が多い順に、この台数を ROUTER 役にする（役割を持つルーティングのみ）
-    faults       : シナリオの faults に足す障害（sim/faults.py）
-    run_no       : 実験 ID に入れる試行番号
-    taus         : 締切つき到達率の締切（秒）
-    cut_mode     : シナリオの cut_mode を上書きする
-    with_records : True なら結果の "messages" にメッセージ単位の一覧を入れる
+    routers       : 直接届く相手が多い順に、この台数を ROUTER 役にする（役割を持つルーティングのみ）
+    faults        : シナリオの faults に足す障害（sim/faults.py）
+    run_no        : 実験 ID に入れる試行番号
+    taus          : 締切つき到達率の締切（秒）
+    cut_mode      : シナリオの cut_mode を上書きする
+    with_records  : True なら結果の "messages" にメッセージ単位の一覧を入れる
+    store_forward : "off"（Router に直接送る）/ "noretry"（送信箱を通すが送り直さない）/
+                    "on"（送信箱で送り直す）。sim/gateway_harness.py
+    retry_base / retry_max / hold_sec : 送信箱の送り直しの間隔の初期値・上限と保持期間（"on" のとき）
+    drain         : 最後のメッセージの後に待つ秒数（シナリオの drain を上書き）。蓄積転送の評価では
+                    途絶の長さ + 送り直しの間隔より長くする
     """
+    if store_forward not in STORE_FORWARD:
+        raise ValueError("store_forward は {} のいずれか（現在 {}）".format(
+            "/".join(STORE_FORWARD), store_forward))
     params = radio or RadioParams()
     if not scenario.fixed_shadowing:
         params = RadioParams(**{**params.__dict__, "shadowing_sigma_db": 0.0})
@@ -187,10 +202,32 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
         by_degree = sorted(positions, key=lambda a: -len(medium.neighbors(a)))
         rparams["roles"] = {a: "ROUTER" for a in by_degree[:routers]}
 
+    # Router のイベント（send_failed など）は集計に入れ、送信箱があればそこへも渡す。
+    # Router は Simulator の中で作られるので、sim と harness はあとから holder に入れる
+    holder: dict = {}
+    wants_events = _accepts(router_cls, "on_event")
+
+    def kw_for(ctx: NodeContext) -> dict:
+        if not wants_events:
+            return dict(rparams)
+        addr = ctx.address
+
+        def on_event(event: str, info: dict) -> None:
+            holder["sim"].metrics.on_router_event(addr, event, info, holder["sim"].now)
+            if "harness" in holder:
+                holder["harness"].forward_event(addr, event, info)
+        return {**rparams, "on_event": on_event}
+
     def factory(ctx: NodeContext):
-        return router_cls(ctx, **rparams)
+        return router_cls(ctx, **kw_for(ctx))
 
     sim = Simulator(positions, factory, params, seed=sim_seed, mask=mask, cut_mode=cmode)
+    holder["sim"] = sim
+    harness = None
+    if store_forward != "off":
+        harness = holder["harness"] = GatewayHarness(sim, store_forward, retry_base=retry_base,
+                                                     retry_max=retry_max, hold_sec=hold_sec)
+        harness.attach_all()
     addrs = sorted(positions)
     diameter = _diameter(sim)
 
@@ -214,12 +251,12 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
     for _ in range(scenario.messages):
         t += rng.expovariate(1.0 / scenario.mean_interval)
         send_times.append(t)
-    end = send_times[-1] + scenario.drain if send_times else scenario.warmup
+    end = send_times[-1] + (scenario.drain if drain is None else drain) if send_times else scenario.warmup
 
     if all_faults:
         schedule = compile_faults(all_faults, addrs, sim.medium.neighbors, central,
                                   base=scenario.warmup, horizon=end, seed=seed)
-        sim.apply_faults(schedule, _restart_factory(router_cls, rparams))
+        sim.apply_faults(schedule, _restart_factory(router_cls, kw_for))
         sim.metrics.fault_start = schedule.first_start
 
     fail_at = scenario.warmup + (end - scenario.warmup) / 3
@@ -249,10 +286,12 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
             payload = exp_payload(run_no, src, seq, payload)
         after = bool(doomed) and at >= fail_at
         sim.schedule(at, lambda src=src, dest=dest, payload=payload, repeat=repeat, after=after,
-                     exp_id=exp_id: _send(sim, src, dest, payload, repeat, after, exp_id))
+                     exp_id=exp_id: _send(sim, src, dest, payload, repeat, after, exp_id, harness))
 
     sim.run(end)
+    outbox_info = harness.finalize() if harness is not None else {}
     result = sim.metrics.summary(duration=end, ttl=reach, taus=taus)
+    result.update(outbox_info)
     result.update({
         "scenario": scenario.name, "router": router, "seed": seed,
         "nodes": len(addrs), "diameter": diameter, "duration": end,
@@ -264,6 +303,9 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
         "cut_mode": cmode,
         "stopped_nodes": stopped,
         "faults": [_fault_desc(f) for f in all_faults],
+        "store_forward": store_forward,
+        "outbox": ({"retry_base": retry_base, "retry_max": retry_max, "hold_sec": hold_sec}
+                   if store_forward == "on" else None),
     })
     if with_records:
         result["messages"] = sim.metrics.records()
@@ -272,7 +314,7 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
 
 def _send(sim: Simulator, src: int, dest: int, payload: bytes,
           repeat: bool = False, after_failure: bool = False,
-          exp_id: tuple[int, int, int] | None = None) -> None:
+          exp_id: tuple[int, int, int] | None = None, harness: GatewayHarness | None = None) -> None:
     node = sim.nodes[src]
     if not node.alive:
         return
@@ -283,10 +325,13 @@ def _send(sim: Simulator, src: int, dest: int, payload: bytes,
     else:
         expected = frozenset([dest])
         hop = dist.get(dest)
+    record = MessageRecord(src, dest, sim.now, expected, hop,
+                           repeat=repeat, after_failure=after_failure, exp_id=exp_id)
+    if harness is not None:
+        harness.submit(src, dest, payload, record)      # 送信箱が Router に送り、集計に登録する
+        return
     key = node.router.send(dest, payload)
-    sim.metrics.on_origin(key, MessageRecord(src, dest, sim.now, expected, hop,
-                                             repeat=repeat, after_failure=after_failure,
-                                             exp_id=exp_id))
+    sim.metrics.on_origin(key, record)
 
 
 def _accepts(router_cls: type, name: str) -> bool:
@@ -298,12 +343,12 @@ def _accepts(router_cls: type, name: str) -> bool:
     return False
 
 
-def _restart_factory(router_cls: type, rparams: dict):
+def _restart_factory(router_cls: type, kw_for: Callable[[NodeContext], dict]):
     """再起動したノードの Router を作る。鍵と NodeDB は（実機ではファイルなので）引き継ぐ。"""
     inherits = _accepts(router_cls, "identity") and _accepts(router_cls, "nodedb")
 
     def make(ctx: NodeContext, old):
-        kw = dict(rparams)
+        kw = kw_for(ctx)
         if inherits and old is not None:
             kw["identity"] = old.identity
             kw["nodedb"] = old.nodedb

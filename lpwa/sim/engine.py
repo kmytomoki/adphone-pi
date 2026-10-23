@@ -77,6 +77,8 @@ class SimNode:
 
     def deliver(self, delivery: Delivery) -> None:
         self.sim.metrics.on_deliver(self.address, delivery, self.sim.now)
+        for hook in self.sim.deliver_hooks:
+            hook(self.address, delivery)
 
     # ── 停止・再起動 ────────────────────────────────────────
     def kill(self) -> None:
@@ -150,6 +152,10 @@ class Simulator:
         self.metrics = Metrics()
         self.router_factory = router_factory
         self.retired_routers: list = []    # 再起動で置き換えた Router（集計に使う）
+        # Router がアプリ層へメッセージを渡したとき (addr, Delivery) / ノードが再起動した後 (node)
+        # に呼ぶ関数（sim/gateway_harness.py が送信箱をつなぐのに使う）
+        self.deliver_hooks: list[Callable[[int, Delivery], None]] = []
+        self.restart_hooks: list[Callable[[SimNode], None]] = []
         rng = random.Random(seed)
         self.medium = self.make_medium(positions, self.params, rng, mask, cut_mode)
         self._queue: list[tuple[float, int, _Timer, Callable[[], None]]] = []
@@ -215,6 +221,8 @@ class Simulator:
             self.retired_routers.append(old)
             node.revive(router)
             self.metrics.on_node_event("restart", addr, self.now)
+            for hook in self.restart_hooks:
+                hook(node)      # 世代が進んだ後なので、ここで予約したタイマーは動く
 
         self.schedule(at, stop)
         if down_for is not None:

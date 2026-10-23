@@ -57,6 +57,8 @@ class MessageRecord:
     exp_id: tuple[int, int, int] | None = None                 # 実験 ID（試行番号, 送信元, 連番）
     delivery_counts: Counter = field(default_factory=Counter)   # ノード → アプリ層へ渡した回数
     tx_kinds: Counter = field(default_factory=Counter)          # TxMeta.kind → 送信数
+    resends: int = 0                  # 送信箱（蓄積転送）が別の msg_id で送り直した回数
+    first_resend_at: float | None = None
 
     @property
     def is_broadcast(self) -> bool:
@@ -77,6 +79,7 @@ class MessageRecord:
             "delivery_counts": {str(k): v for k, v in sorted(self.delivery_counts.items())},
             "latency": self.latency(), "tx_count": self.tx_count, "airtime": self.airtime,
             "tx_kinds": dict(self.tx_kinds), "repeat": self.repeat, "after_failure": self.after_failure,
+            "resends": self.resends, "first_resend_at": self.first_resend_at,
         }
 
 
@@ -91,11 +94,36 @@ class Metrics:
         self.fault_start: float | None = None                 # 最初の障害の時刻（前後の区切り）
         self._by_exp: dict[tuple[int, int, int], MessageKey] = {}
         self._alias: dict[MessageKey, MessageKey] = {}
+        self._key_sent_at: dict[MessageKey, float] = {}       # メッシュの鍵 → その鍵で最初に送った時刻
+        self.router_events: Counter[str] = Counter()
+        self.give_ups: list[tuple[float, int | None]] = []    # (ルーターがあきらめるまでの秒, 最短ホップ数)
+        self.outbox_final: Counter[str] = Counter()           # 試行の終わりの送信箱の状態
 
     def on_origin(self, key: MessageKey, record: MessageRecord) -> None:
         self.messages[key] = record
+        self._key_sent_at.setdefault(key, record.sent_at)
         if record.exp_id is not None:
             self._by_exp[record.exp_id] = key
+
+    def on_resend(self, key: MessageKey, exp_id: tuple[int, int, int], now: float) -> None:
+        """送信箱が実験 ID exp_id のメッセージを、新しい鍵 key で送り直した。"""
+        self.alias(key, exp_id)
+        self._key_sent_at.setdefault(key, now)
+        rec = self._lookup(key)
+        if rec is not None:
+            rec.resends += 1
+            if rec.first_resend_at is None:
+                rec.first_resend_at = now
+
+    def on_router_event(self, node: int, event: str, info: dict, now: float) -> None:
+        """Router の on_event。send_failed からルーターがあきらめるまでの時間（T_r）を取る。"""
+        self.router_events[event] += 1
+        if event == "send_failed" and info.get("msg_id") is not None:
+            key = MessageKey(node, info["msg_id"])
+            t0 = self._key_sent_at.get(key)
+            if t0 is not None:
+                rec = self._lookup(key)
+                self.give_ups.append((now - t0, rec.hop_distance if rec else None))
 
     def alias(self, key: MessageKey, exp_id: tuple[int, int, int]) -> None:
         """別の msg_id で送り直したメッセージ key を、実験 ID exp_id のメッセージに結びつける。"""
@@ -228,5 +256,25 @@ class Metrics:
             "unicast_delivery_post_fault": ratio([r for r in uni if fs is not None and r.sent_at >= fs]),
             "node_stops": sum(1 for e in self.node_events if e[0] == "stop"),
             "node_restarts": sum(1 for e in self.node_events if e[0] == "restart"),
+        })
+
+        # ── 蓄積転送と、ルーターがあきらめるまでの時間 T_r ──
+        gu = sorted(s for s, _ in self.give_ups)
+        by_hops: dict[int, list[float]] = defaultdict(list)
+        for s, h in self.give_ups:
+            if h is not None:
+                by_hops[h].append(s)
+        result.update({
+            "give_up_count": len(gu),
+            "give_up_sec_p50": pct(gu, 0.5),
+            "give_up_sec_p95": pct(gu, 0.95),
+            "give_up_sec_max": gu[-1] if gu else None,
+            "give_up_by_hops": {str(h): pct(sorted(v), 0.5) for h, v in sorted(by_hops.items())},
+            "resend_per_unicast": mean([r.resends for r in uni]),
+            # 送信箱の送り直しの後で宛先に届いたメッセージの数（蓄積転送で救われた分）
+            "delivered_after_resend": sum(1 for r in delivered if r.first_resend_at is not None
+                                          and r.receivers[r.dest] >= r.first_resend_at),
+            "outbox_final_states": dict(self.outbox_final),
+            "router_events": dict(self.router_events),
         })
         return result

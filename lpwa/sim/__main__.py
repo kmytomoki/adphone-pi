@@ -14,6 +14,7 @@
 研究用（docs/research/experiment_plan.md）:
     python3 -m sim --router routed_v2 --scenario diamond4 --faults faults.json --messages-out m.jsonl
     python3 -m sim --router managed_v2 --scenario diamond4 --default-role CLIENT_MUTE --role 2=ROUTER  # M1
+    python3 -m sim --router routed_v2 --scenario line3 --faults f.json --store-forward on --drain 3600  # M4
 """
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ from mesh.identity import ROLES
 from .faults import load_faults
 from .metrics import DEFAULT_TAUS
 from .radio import CUT_MODES, RadioParams
-from .scenarios import DEFAULT_SCENARIOS, SCENARIOS, run_scenario
+from .scenarios import DEFAULT_SCENARIOS, SCENARIOS, STORE_FORWARD, run_scenario
 
 _AVG_KEYS = [
     "unicast_delivery", "unicast_delivery_within_ttl", "unicast_beyond_ttl",
@@ -94,6 +95,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="ノードごとの役割（v2 のみ。複数可）。例: --role 2=ROUTER")
     g3.add_argument("--messages-out", metavar="PATH",
                     help="メッセージ単位の記録を JSONL で保存（1 行 1 メッセージ）")
+    g3.add_argument("--store-forward", choices=STORE_FORWARD, default="off",
+                    help="off: Router に直接送る / noretry: 送信箱を通すが送り直さない / on: 送信箱で送り直す")
+    g3.add_argument("--retry-base", type=float, default=300.0, help="送信箱の送り直しの最初の間隔（秒）")
+    g3.add_argument("--retry-max", type=float, default=3600.0, help="送信箱の送り直しの間隔の上限（秒）")
+    g3.add_argument("--hold-sec", type=float, default=24 * 3600, help="送信箱の保持期間（秒）")
+    g3.add_argument("--drain", type=float, help="最後のメッセージの後に待つ秒数（シナリオの値を上書き）")
     args = ap.parse_args(argv)
 
     names = DEFAULT_SCENARIOS if args.scenario == "all" else [args.scenario]
@@ -158,7 +165,9 @@ def main(argv: list[str] | None = None) -> int:
             sc.mean_interval = args.interval
         results = [run_scenario(sc, args.router, seed, router_params, radio, routers=args.routers,
                                 faults=faults, run_no=seed, taus=taus, cut_mode=args.cut_mode,
-                                with_records=bool(args.messages_out))
+                                with_records=bool(args.messages_out),
+                                store_forward=args.store_forward, retry_base=args.retry_base,
+                                retry_max=args.retry_max, hold_sec=args.hold_sec, drain=args.drain)
                    for seed in range(1, args.seeds + 1)]
         for r in results:
             for m in r.pop("messages", []):
@@ -200,6 +209,19 @@ def main(argv: list[str] | None = None) -> int:
                 "", by_tau, _fmt(_avg(results, "dup_app_rate"), "pct"),
                 _fmt(_avg(results, "tx_per_delivered"), "num"),
                 _fmt(_avg(results, "airtime_per_delivered"), "sec"), fault))
+        gu = [g for r in results for g in [r["give_up_sec_p50"]] if g is not None]
+        if gu or args.store_forward != "off":
+            states: dict[str, int] = {}
+            for r in results:
+                for k, v in r["outbox_final_states"].items():
+                    states[k] = states.get(k, 0) + v
+            print("{:>8}  └ あきらめるまで(T_r) 中央値 {} 最大 {}（{} 回）  送り直し/ユニ {}  送り直しで届いた {}  送信箱 {}".format(
+                "", _fmt(_avg(results, "give_up_sec_p50"), "sec"),
+                _fmt(max((r["give_up_sec_max"] for r in results if r["give_up_sec_max"] is not None),
+                         default=None), "sec"),
+                sum(r["give_up_count"] for r in results),
+                _fmt(_avg(results, "resend_per_unicast"), "num"),
+                sum(r["delivered_after_resend"] for r in results), states or "-"))
 
     print()
     print("ユニ到達 = ユニキャストが宛先に届いた割合 / TTL圏内 = 宛先が TTL 以内のホップにある場合の到達率")
