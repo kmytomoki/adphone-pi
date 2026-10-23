@@ -288,9 +288,13 @@ Python 3.11、pandas、numpy、scipy、matplotlib（P1-4 で `lpwa/analysis/` �
 ### 10.1 再現手順（実装後に確定する。現時点の予定）
 
 ```bash
-# シミュレーション（P0-1, P0-2 の後）
+# シミュレーション（P0-1 で実装済み。M4 は P0-2 の後）
 cd Raspberry/lpwa
-python3 -m sim.experiments --config experiments/E2/config.json --out results/E2/
+python3 -m sim --router routed_v2 --scenario diamond4 --seeds 50 \
+    --faults experiments/E2/faults_D600.json --messages-out results/E2/M3_D600.jsonl --json results/E2/M3_D600.json
+python3 -m sim --router managed_v2 --scenario ladder6 --seeds 50 \
+    --default-role CLIENT_MUTE --role 2=ROUTER --role 4=ROUTER --faults experiments/E1/stop_R1.json   # M1
+# 条件の組み合わせを回すスクリプト（experiments/）と分析（analysis/）は P1-4・P1-5
 python3 -m analysis.report results/E2/ --figures figs/E2/
 
 # 実機（P0-3, P0-4, P1-1, P1-2 の後）

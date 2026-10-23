@@ -83,7 +83,7 @@ flowchart LR
 ### 1.3 監査で見つかった、研究に影響する点
 
 1. **蓄積転送の再送でメッシュの `msg_id` が変わる**［コード］。`gateway.py` `_send_row` は送り直しのたびに `router.send()` を呼ぶため、新しい `msg_id` になる。ACK だけが失われて実は届いていた場合、宛先の受信箱の重複排除（`UNIQUE(src, mesh_msg_id)`）をすり抜け、**アプリ層で同じ内容が 2 回届く**可能性がある。蓄積転送を評価するなら、重複受信率を必ず測る必要がある（同時に、実験メッセージの ID は本文に埋め込まないと送り直しを追跡できない）。
-2. **シミュレータに「断続的なリンク」と「ノードの復帰」がない**［コード］。`sim/radio.py` `Medium` のリンクは固定のシャドウイング + パケットごとのフェージングのみ。`sim/engine.py` `SimNode.kill` は永久停止で、復帰（再起動）がない。
+2. **シミュレータに「断続的なリンク」と「ノードの復帰」がない**［コード］。`sim/radio.py` `Medium` のリンクは固定のシャドウイング + パケットごとのフェージングのみ。`sim/engine.py` `SimNode.kill` は永久停止で、復帰（再起動）がない。**→ 2026-10-23 に P0-1 で追加**（`sim/faults.py`、`SimNode.revive`。[implementation_tasks.md](implementation_tasks.md) §0）
 3. **シミュレータに蓄積転送が入っていない**［コード］。`sim/scenarios.py` `_send` は `router.send()` を直接呼び、`MeshGateway` を通らない。ただし `MeshGateway` は `ctx`（`call_later`）と `wall`（時計）を差し替えられ、`Store(":memory:")` も使えるので、**大きな改造なしにシミュレータへ載せられる見込み**（P0 タスク）。
 4. **固定中継は設定で再現できる**［コード］。`managed_v2` で中継させたいノードだけ `ROUTER`、他を `CLIENT_MUTE` にすれば、中継を 1 台に限定したフラッディングになる（`router.py` `_maybe_relay` の `CLIENT_MUTE` 判定）。`routed_v2` の DIRECT 転送には役割の判定がない（`reliable.py` `_on_direct`）ので、`routed_v2` では「固定中継」をきれいに作れない。
 5. **v2 には疑似トポロジ（特定の相手を聞こえないことにする）機能がない**［コード］。旧 `node_mesh.py --peer` は鍵交換の相手を絞るだけで、電波の受信は絞らない。机上で多段の実験をするには、受信を捨てるフィルタ（論理的なリンク遮断）が要る。

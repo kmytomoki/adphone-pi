@@ -234,12 +234,29 @@ python3 -m sim --router managed_v2 --routers 3   # v2 と、ROUTER 役 3 台
 python3 -m sim --router routed_v2 --scenario pairs20f   # ACK・経路学習と、中継ノードの停止
 ```
 
+研究用の障害モデルと指標（[docs/research/experiment_plan.md](docs/research/experiment_plan.md)）:
+
+- 小さなトポロジ `line3`（直線）・`diamond4`（ダイヤモンド）・`ladder6`（はしご）。リンクのマスクで形を固定し、送信元 1 → 宛先の流れだけを流す
+- 障害（`sim/faults.py`）: 決まった時間のリンクの途絶・ランダムな断続・ノードの停止と再起動（鍵と NodeDB は引き継ぎ、経路表などは消える）。`--faults` に JSON で渡す
+- 切ったリンクの扱い `--cut-mode`: `blackout`（信号も干渉も届かない。既定）/ `filter`（受信側が捨てるだけで干渉は残る。実機の論理的なリンク遮断と同じ）
+- 追加の指標: 締切つき到達率、アプリ層の重複、届いた 1 件あたりの送信数・電波の占有時間、障害の前後の到達率。`--messages-out` でメッセージ単位の JSONL
+- 障害を指定しなければ、結果は障害モデルを入れる前と同じ（`tests/fixtures/sim_golden.json` で確認）
+
+```bash
+cat > faults.json <<'EOF'
+{"faults": [{"type": "link_outage", "links": "isolate:4", "start": 120, "duration": 600},
+            {"type": "node_stop", "node": "central", "at": 60, "down_for": 300}]}
+EOF
+python3 -m sim --router routed_v2 --scenario diamond4 --seeds 20 --faults faults.json --messages-out m.jsonl
+python3 -m sim --router managed_v2 --scenario diamond4 --default-role CLIENT_MUTE --role 2=ROUTER   # 固定中継
+```
+
 ---
 
 ## 既知の課題
 
-- ルーティングは TTL つきフラッディングのまま（中継前のランダム遅延のみ）。
-  管理型フラッディング・経路学習・ACK は [ROUTING_PLAN.md](ROUTING_PLAN.md) の Phase 3 以降で対応する
+- 実機での多台数・屋外の試験はまだ行っていない（[ROUTING_PLAN.md](ROUTING_PLAN.md) Phase 5）。
+  シミュレータの無線モデルは代表値で、実機の測定で校正していない
 - `lpwa/` と `work3/`（旧作業コピー）に重複したコードがある。`lpwa/` が最新版で、`work3/` は
   `.gitignore` で除外している
 - 旧実装（`adphone_ble_server.py` など）がリポジトリ直下に残っている
