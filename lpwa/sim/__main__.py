@@ -10,6 +10,10 @@
     python3 -m sim --json baseline.json             # 結果を保存（アルゴリズム比較用）
     python3 -m sim --router managed_v2              # Phase 3 の管理型フラッディング
     python3 -m sim --router managed_v2 --routers 3  # 直接届く相手が多い 3 台を ROUTER 役に
+
+研究用（docs/research/experiment_plan.md）:
+    python3 -m sim --router routed_v2 --scenario diamond4 --faults faults.json --messages-out m.jsonl
+    python3 -m sim --router managed_v2 --scenario diamond4 --default-role CLIENT_MUTE --role 2=ROUTER  # M1
 """
 from __future__ import annotations
 
@@ -18,8 +22,11 @@ import json
 import sys
 
 from mesh import ROUTERS
+from mesh.identity import ROLES
 
-from .radio import RadioParams
+from .faults import load_faults
+from .metrics import DEFAULT_TAUS
+from .radio import CUT_MODES, RadioParams
 from .scenarios import DEFAULT_SCENARIOS, SCENARIOS, run_scenario
 
 _AVG_KEYS = [
@@ -32,6 +39,12 @@ _AVG_KEYS = [
 
 def _avg(results: list[dict], key: str):
     xs = [r[key] for r in results if r.get(key) is not None]
+    return sum(xs) / len(xs) if xs else None
+
+
+def _avg_tau(results: list[dict], tau: str):
+    xs = [r["unicast_delivery_by_tau"][tau] for r in results
+          if r["unicast_delivery_by_tau"].get(tau) is not None]
     return sum(xs) / len(xs) if xs else None
 
 
@@ -68,6 +81,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sf", type=int, default=7)
     ap.add_argument("--lbt", type=float, metavar="DBM", help="キャリアセンスのレベル（例: -80）")
     ap.add_argument("--json", metavar="PATH", help="seed ごとの結果を JSON で保存")
+    g3 = ap.add_argument_group("研究用（docs/research/experiment_plan.md）")
+    g3.add_argument("--faults", metavar="PATH",
+                    help="障害の JSON（sim/faults.py load_faults の形式。リストか {\"faults\": [...]}）")
+    g3.add_argument("--cut-mode", choices=CUT_MODES,
+                    help="切ったリンクの扱い（既定はシナリオの値。blackout / filter）")
+    g3.add_argument("--taus", default=",".join("{:g}".format(t) for t in DEFAULT_TAUS),
+                    help="締切つき到達率の締切（秒, カンマ区切り）")
+    g3.add_argument("--default-role", choices=ROLES,
+                    help="役割の既定（v2 のみ）。例: CLIENT_MUTE と --role で固定中継（M1/M1+）")
+    g3.add_argument("--role", action="append", default=[], metavar="ADDR=ROLE",
+                    help="ノードごとの役割（v2 のみ。複数可）。例: --role 2=ROUTER")
+    g3.add_argument("--messages-out", metavar="PATH",
+                    help="メッセージ単位の記録を JSONL で保存（1 行 1 メッセージ）")
     args = ap.parse_args(argv)
 
     names = DEFAULT_SCENARIOS if args.scenario == "all" else [args.scenario]
@@ -91,6 +117,26 @@ def main(argv: list[str] | None = None) -> int:
         }
         desc = "hop_limit={}  slots/neighbor={}  rssi_span={}  cancel={}  routers={}".format(
             args.hop_limit, args.slots_per_neighbor, args.rssi_span, args.cancel, args.routers)
+    if args.default_role or args.role:
+        if args.router == "flood_v1":
+            ap.error("--default-role / --role は v2 のルーター（managed_v2 / routed_v2）でのみ使えます")
+        roles = {}
+        for item in args.role:
+            addr, _, role = item.partition("=")
+            role = role.strip().upper()
+            if not addr.strip().isdigit() or role not in ROLES:
+                ap.error("--role は ADDR=ROLE（ROLE は {}）: {}".format("/".join(ROLES), item))
+            roles[int(addr)] = role
+        router_params["role"] = args.default_role or "CLIENT"
+        router_params["roles"] = roles
+        desc += "  role={} {}".format(router_params["role"], roles)
+    faults = []
+    if args.faults:
+        with open(args.faults, encoding="utf-8") as f:
+            spec = json.load(f)
+        faults = load_faults(spec["faults"] if isinstance(spec, dict) else spec)
+        desc += "  faults={}".format(args.faults)
+    taus = tuple(float(x) for x in args.taus.split(",") if x.strip())
 
     print("router={}  {}  announce={}s  SF{}  LBT={}  seeds={}".format(
         args.router, desc, router_params["announce_interval"], args.sf,
@@ -103,14 +149,20 @@ def main(argv: list[str] | None = None) -> int:
     print("  ".join("{:>8}".format(h) for h in header))
 
     all_results = []
+    message_rows: list[dict] = []
     for name in names:
         sc = SCENARIOS[name]
         if args.messages:
             sc.messages = args.messages
         if args.interval:
             sc.mean_interval = args.interval
-        results = [run_scenario(sc, args.router, seed, router_params, radio, routers=args.routers)
+        results = [run_scenario(sc, args.router, seed, router_params, radio, routers=args.routers,
+                                faults=faults, run_no=seed, taus=taus, cut_mode=args.cut_mode,
+                                with_records=bool(args.messages_out))
                    for seed in range(1, args.seeds + 1)]
+        for r in results:
+            for m in r.pop("messages", []):
+                message_rows.append({"scenario": name, "router": args.router, "seed": r["seed"], **m})
         all_results.extend(results)
         diam = [r["diameter"] for r in results if r["diameter"] is not None]
         row = [
@@ -137,13 +189,31 @@ def main(argv: list[str] | None = None) -> int:
                 _fmt(_avg(results, "tx_over_hops_repeat"), "num"),
                 "  停止後の到達 " + _fmt(_avg(results, "unicast_delivery_after_failure"), "pct")
                 if _avg(results, "unicast_delivery_after_failure") is not None else ""))
+        if _avg(results, "unicast_delivery") is not None:
+            by_tau = "  ".join("{}s {}".format(k, _fmt(_avg_tau(results, k), "pct"))
+                               for k in results[0]["unicast_delivery_by_tau"])
+            fault = ""
+            if _avg(results, "unicast_delivery_post_fault") is not None:
+                fault = "  障害前 {} / 後 {}".format(_fmt(_avg(results, "unicast_delivery_pre_fault"), "pct"),
+                                                   _fmt(_avg(results, "unicast_delivery_post_fault"), "pct"))
+            print("{:>8}  └ 締切つき到達 {}  重複 {}  送信/配送 {}  占有/配送 {}{}".format(
+                "", by_tau, _fmt(_avg(results, "dup_app_rate"), "pct"),
+                _fmt(_avg(results, "tx_per_delivered"), "num"),
+                _fmt(_avg(results, "airtime_per_delivered"), "sec"), fault))
 
     print()
     print("ユニ到達 = ユニキャストが宛先に届いた割合 / TTL圏内 = 宛先が TTL 以内のホップにある場合の到達率")
     print("TTL圏外 = 宛先が TTL より遠かったメッセージの割合 / ブロ到達 = ブロードキャストが届いたノードの割合")
     print("送信/ユニ・ブロ = 1 メッセージのために送られたパケット数（中継込み）/ 占有 = その電波の占有時間の合計")
     print("衝突率 = 受信判定のうち衝突で失った割合")
+    print("締切つき到達 = 送ってからその秒数以内に届いた割合 / 重複 = 宛先が同じメッセージを 2 回以上受け取った分")
+    print("送信/配送・占有/配送 = 届いた 1 件あたりの送信数・電波の占有時間（届かなかった分のコストも含む）")
 
+    if args.messages_out:
+        with open(args.messages_out, "w", encoding="utf-8") as f:
+            for row in message_rows:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        print("保存: {}（{} メッセージ）".format(args.messages_out, len(message_rows)))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump({"args": vars(args), "results": all_results}, f, ensure_ascii=False, indent=2)

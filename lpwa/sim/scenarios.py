@@ -6,26 +6,38 @@ sim/scenarios.py  ―  トポロジとメッセージの流し方（シナリオ
     grid9    : 3×3 の格子
     random20 : 20 台をランダムに配置（平均で 4〜5 台と直接届く密度）
     churn20  : random20 の途中で 3 台が停止する（経路の切り替わりを見る）
+    pairs20 / pairs20f : 決まった 2 台の間の繰り返し（経路学習）/ その途中で中継の要が停止
+
+研究用の小さなトポロジ（docs/research/experiment_plan.md §1.3。送信元 1 → 宛先の固定の流れ）:
+    line3    : T1 直線 S–R–D（代替経路なし）
+    diamond4 : T2 ダイヤモンド S–{R1, R2}–D（ノードを共有しない 2 経路）
+    ladder6  : T3 はしご S–{R1, R2}–{R3, R4}–D（横のリンクあり、3 ホップ）
+    これらはトポロジのマスク（links）で「誰と誰が届くか」を固定する。
 
 ノード間隔は RadioParams の公称到達距離から決めるので、SF や送信出力を
 変えてもトポロジの「形」（誰と誰が直接届くか）はおおむね保たれる。
+
+障害（リンクの途絶・ノードの停止と再起動）は sim/faults.py で指定し、Scenario.faults か
+run_scenario(faults=...) で渡す。
 """
 from __future__ import annotations
 
 import inspect
 import math
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from mesh import ROUTERS
 from mesh.core import NodeContext
 
 from .engine import Simulator
-from .metrics import BROADCAST_ADDR, MessageRecord
+from .faults import Fault, compile_faults, resolve_stop_nodes
+from .metrics import BROADCAST_ADDR, DEFAULT_TAUS, EXP_ID_LEN, MessageRecord, exp_payload
 from .radio import Medium, RadioParams
 
 Positions = dict[int, tuple[float, float]]
+Links = list[tuple[int, int]]
 
 
 # ── トポロジ ─────────────────────────────────────────────
@@ -35,6 +47,24 @@ def line(n: int, spacing: float) -> Positions:
 
 def grid(rows: int, cols: int, spacing: float) -> Positions:
     return {r * cols + c + 1: (c * spacing, r * spacing) for r in range(rows) for c in range(cols)}
+
+
+def diamond(spacing: float) -> Positions:
+    """S=1, R1=2, R2=3, D=4。S–R・R–D の距離が spacing になる菱形。"""
+    dx = spacing / math.hypot(1.0, 0.6)
+    return {1: (0.0, 0.0), 2: (dx, 0.6 * dx), 3: (dx, -0.6 * dx), 4: (2 * dx, 0.0)}
+
+
+def ladder(spacing: float) -> Positions:
+    """S=1, R1=2, R2=3, R3=4, R4=5, D=6。上下の段の間隔と横の間隔がどちらも spacing 程度。"""
+    h = spacing / 2
+    dx = math.sqrt(spacing ** 2 - h ** 2)
+    return {1: (0.0, 0.0), 2: (dx, h), 3: (dx, -h), 4: (2 * dx, h), 5: (2 * dx, -h), 6: (3 * dx, 0.0)}
+
+
+LINE3_LINKS: Links = [(1, 2), (2, 3)]
+DIAMOND4_LINKS: Links = [(1, 2), (1, 3), (2, 4), (3, 4)]
+LADDER6_LINKS: Links = [(1, 2), (1, 3), (2, 3), (2, 4), (3, 5), (4, 5), (4, 6), (5, 6)]
 
 
 def random_connected(n: int, range_m: float, mean_degree: float, params: RadioParams,
@@ -78,11 +108,20 @@ class Scenario:
     fail_central: bool = False        # True: 直接届く相手が多い（中継に使われやすい）ノードを止める
     pairs: int = 0                    # >0: ユニキャストをこの数の決まった 2 台の間でやり取りする
     fixed_shadowing: bool = True      # False ならシャドウイングなし（line5 で形を崩さない）
+    flows: list[tuple[int, int]] = field(default_factory=list)   # 決まった（送信元, 宛先）の流れ
+    links: Links | None = None        # トポロジのマスク（このリンクだけが届く）。None なら距離で決まる
+    cut_mode: str = "blackout"        # マスク・途絶で切ったリンクの扱い（sim/radio.py Medium）
+    faults: list[Fault] = field(default_factory=list)            # sim/faults.py の障害
 
 
 def _line_spacing(p: RadioParams) -> float:
     """隣とは平均 RSSI が感度 +4dB で届き、2 つ先とは感度 -5dB 程度で届かない間隔。"""
     return p.nominal_range_m(margin_db=4.0)
+
+
+def _small_spacing(p: RadioParams) -> float:
+    """研究用の小さなトポロジのリンク間隔（平均 RSSI が感度 +6dB）。届くかどうかはマスクで決める。"""
+    return p.nominal_range_m(margin_db=6.0)
 
 
 SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
@@ -100,6 +139,18 @@ SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
     Scenario("pairs20f", "pairs20 で、途中に中継の要になりやすい 3 台が停止する（経路の切り替え）",
              lambda p, rng: random_connected(20, p.nominal_range_m(), 4.5, p, rng),
              pairs=8, unicast_ratio=0.85, messages=80, failures=3, fail_central=True),
+    Scenario("line3", "T1: 直線 S(1)–R(2)–D(3)。代替経路なし",
+             lambda p, rng: line(3, _small_spacing(p)), fixed_shadowing=False,
+             links=LINE3_LINKS, flows=[(1, 3)], unicast_ratio=1.0, messages=20,
+             mean_interval=30.0, warmup=120.0, drain=120.0),
+    Scenario("diamond4", "T2: ダイヤモンド S(1)–{R1(2), R2(3)}–D(4)",
+             lambda p, rng: diamond(_small_spacing(p)), fixed_shadowing=False,
+             links=DIAMOND4_LINKS, flows=[(1, 4)], unicast_ratio=1.0, messages=20,
+             mean_interval=30.0, warmup=120.0, drain=120.0),
+    Scenario("ladder6", "T3: はしご S(1)–{R1(2), R2(3)}–{R3(4), R4(5)}–D(6)",
+             lambda p, rng: ladder(_small_spacing(p)), fixed_shadowing=False,
+             links=LADDER6_LINKS, flows=[(1, 6)], unicast_ratio=1.0, messages=20,
+             mean_interval=30.0, warmup=120.0, drain=120.0),
 ]}
 
 # 既定（python3 -m sim）で回すシナリオ
@@ -108,10 +159,17 @@ DEFAULT_SCENARIOS = ["line5", "grid9", "random20", "churn20"]
 
 def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
                  router_params: dict | None = None, radio: RadioParams | None = None,
-                 routers: int = 0) -> dict:
+                 routers: int = 0, faults: list[Fault] | None = None, run_no: int = 0,
+                 taus: tuple[float, ...] = DEFAULT_TAUS, cut_mode: str | None = None,
+                 with_records: bool = False) -> dict:
     """シナリオを 1 回実行して集計結果を返す。
 
-    routers: 直接届く相手が多い順に、この台数を ROUTER 役にする（役割を持つルーティングのみ）
+    routers      : 直接届く相手が多い順に、この台数を ROUTER 役にする（役割を持つルーティングのみ）
+    faults       : シナリオの faults に足す障害（sim/faults.py）
+    run_no       : 実験 ID に入れる試行番号
+    taus         : 締切つき到達率の締切（秒）
+    cut_mode     : シナリオの cut_mode を上書きする
+    with_records : True なら結果の "messages" にメッセージ単位の一覧を入れる
     """
     params = radio or RadioParams()
     if not scenario.fixed_shadowing:
@@ -120,17 +178,19 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
     positions = scenario.build(params, rng)
     router_cls = ROUTERS[router]
     rparams = dict(router_params or {})
+    mask = {frozenset(l) for l in scenario.links} if scenario.links is not None else None
+    cmode = cut_mode or scenario.cut_mode
 
     sim_seed = rng.getrandbits(32)
-    if routers and "roles" in inspect.signature(router_cls).parameters:
-        medium = Simulator.preview_medium(positions, params, sim_seed)
+    if routers and _accepts(router_cls, "roles"):
+        medium = Simulator.preview_medium(positions, params, sim_seed, mask, cmode)
         by_degree = sorted(positions, key=lambda a: -len(medium.neighbors(a)))
         rparams["roles"] = {a: "ROUTER" for a in by_degree[:routers]}
 
     def factory(ctx: NodeContext):
         return router_cls(ctx, **rparams)
 
-    sim = Simulator(positions, factory, params, seed=sim_seed)
+    sim = Simulator(positions, factory, params, seed=sim_seed, mask=mask, cut_mode=cmode)
     addrs = sorted(positions)
     diameter = _diameter(sim)
 
@@ -139,7 +199,13 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
         doomed = _central_nodes(sim, scenario.failures)
     else:
         doomed = rng.sample(addrs, scenario.failures) if scenario.failures else []
-    endpoints = [a for a in addrs if a not in doomed]
+
+    # 障害で止めるノードも送受信の端点にしない。障害は rng を使わないので、
+    # 障害の有無で配置・送信の時刻・宛先の選び方は変わらない
+    all_faults = list(scenario.faults) + list(faults or [])
+    central = lambda n, excluded: _next_central(sim, excluded)  # noqa: E731
+    stopped = sorted(set(resolve_stop_nodes(all_faults, addrs, central)))
+    endpoints = [a for a in addrs if a not in doomed and a not in stopped]
     pairs = _choose_pairs(sim, endpoints, scenario.pairs, rng) if scenario.pairs else []
     talked: set[frozenset[int]] = set()
 
@@ -149,14 +215,23 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
         t += rng.expovariate(1.0 / scenario.mean_interval)
         send_times.append(t)
     end = send_times[-1] + scenario.drain if send_times else scenario.warmup
+
+    if all_faults:
+        schedule = compile_faults(all_faults, addrs, sim.medium.neighbors, central,
+                                  base=scenario.warmup, horizon=end, seed=seed)
+        sim.apply_faults(schedule, _restart_factory(router_cls, rparams))
+        sim.metrics.fault_start = schedule.first_start
+
     fail_at = scenario.warmup + (end - scenario.warmup) / 3
     for a in doomed:
         sim.schedule(fail_at, sim.nodes[a].kill)
 
     reach = router_cls.reach_hops(rparams)
-    for at in send_times:
+    for seq, at in enumerate(send_times):
         if rng.random() < scenario.unicast_ratio:
-            if pairs:
+            if scenario.flows:
+                src, dest = rng.choice(scenario.flows)
+            elif pairs:
                 src, dest = rng.choice(pairs)
                 if rng.random() < 0.5:
                     src, dest = dest, src
@@ -168,12 +243,16 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
         else:
             src, dest, repeat = rng.choice(endpoints), BROADCAST_ADDR, False
         payload = bytes(rng.getrandbits(8) for _ in range(scenario.payload_len))
+        exp_id = None
+        if len(payload) >= EXP_ID_LEN:
+            exp_id = (run_no & 0xFFFF, src, seq)
+            payload = exp_payload(run_no, src, seq, payload)
         after = bool(doomed) and at >= fail_at
-        sim.schedule(at, lambda src=src, dest=dest, payload=payload, repeat=repeat, after=after:
-                     _send(sim, src, dest, payload, repeat, after))
+        sim.schedule(at, lambda src=src, dest=dest, payload=payload, repeat=repeat, after=after,
+                     exp_id=exp_id: _send(sim, src, dest, payload, repeat, after, exp_id))
 
     sim.run(end)
-    result = sim.metrics.summary(duration=end, ttl=reach)
+    result = sim.metrics.summary(duration=end, ttl=reach, taus=taus)
     result.update({
         "scenario": scenario.name, "router": router, "seed": seed,
         "nodes": len(addrs), "diameter": diameter, "duration": end,
@@ -181,12 +260,19 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
                           if k != "roles"},
         "routers": sorted(rparams.get("roles", {})),
         "router_stats": _router_stats(sim),
+        "run_no": run_no,
+        "cut_mode": cmode,
+        "stopped_nodes": stopped,
+        "faults": [_fault_desc(f) for f in all_faults],
     })
+    if with_records:
+        result["messages"] = sim.metrics.records()
     return result
 
 
 def _send(sim: Simulator, src: int, dest: int, payload: bytes,
-          repeat: bool = False, after_failure: bool = False) -> None:
+          repeat: bool = False, after_failure: bool = False,
+          exp_id: tuple[int, int, int] | None = None) -> None:
     node = sim.nodes[src]
     if not node.alive:
         return
@@ -199,7 +285,37 @@ def _send(sim: Simulator, src: int, dest: int, payload: bytes,
         hop = dist.get(dest)
     key = node.router.send(dest, payload)
     sim.metrics.on_origin(key, MessageRecord(src, dest, sim.now, expected, hop,
-                                             repeat=repeat, after_failure=after_failure))
+                                             repeat=repeat, after_failure=after_failure,
+                                             exp_id=exp_id))
+
+
+def _accepts(router_cls: type, name: str) -> bool:
+    """router_cls のコンストラクタが引数 name を受け取るか（**kw で親クラスに渡すものも含む）。"""
+    for cls in router_cls.__mro__:
+        init = cls.__dict__.get("__init__")
+        if init is not None and name in inspect.signature(init).parameters:
+            return True
+    return False
+
+
+def _restart_factory(router_cls: type, rparams: dict):
+    """再起動したノードの Router を作る。鍵と NodeDB は（実機ではファイルなので）引き継ぐ。"""
+    inherits = _accepts(router_cls, "identity") and _accepts(router_cls, "nodedb")
+
+    def make(ctx: NodeContext, old):
+        kw = dict(rparams)
+        if inherits and old is not None:
+            kw["identity"] = old.identity
+            kw["nodedb"] = old.nodedb
+        return router_cls(ctx, **kw)
+
+    return make
+
+
+def _fault_desc(f: Fault) -> dict:
+    d = {"type": type(f).__name__}
+    d.update({k: (list(map(list, v)) if isinstance(v, list) else v) for k, v in vars(f).items()})
+    return d
 
 
 def _central_nodes(sim: Simulator, n: int) -> list[int]:
@@ -212,6 +328,17 @@ def _central_nodes(sim: Simulator, n: int) -> list[int]:
         if _connected_subset(sim, rest):
             chosen.append(a)
     return chosen
+
+
+def _next_central(sim: Simulator, excluded: list[int]) -> int | None:
+    """excluded 以外で、_central_nodes と同じ基準の次のノード（sim/faults.py の "central"）。"""
+    for a in sorted(sim.nodes, key=lambda a: -len(sim.medium.neighbors(a))):
+        if a in excluded:
+            continue
+        rest = [b for b in sim.nodes if b not in excluded and b != a]
+        if _connected_subset(sim, rest):
+            return a
+    return None
 
 
 def _connected_subset(sim: Simulator, nodes: list[int]) -> bool:
@@ -251,10 +378,10 @@ def _diameter(sim: Simulator) -> int | None:
 
 
 def _router_stats(sim: Simulator) -> dict:
-    """ルーターが stats を持っていれば全ノード分を合計する。"""
+    """ルーターが stats を持っていれば全ノード分を合計する（再起動前の Router の分も含む）。"""
     total: dict[str, int] = {}
-    for node in sim.nodes.values():
-        st = getattr(node.router, "stats", None)
+    for router in [n.router for n in sim.nodes.values()] + sim.retired_routers:
+        st = getattr(router, "stats", None)
         if st is None:
             continue
         for k, v in vars(st).items():

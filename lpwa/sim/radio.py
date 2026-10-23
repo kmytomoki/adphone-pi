@@ -10,6 +10,7 @@ sim/radio.py  ―  仮想無線（LoRa / E220-900JP の近似モデル）
     - 衝突: 時間が重なった送信は、強い方が capture_db 以上強くなければ両方失う
     - 半二重: 送信中のノードは受信できない
     - キャリアセンス（任意）: 送信前にチャネルが使用中なら待つ
+    - リンクを切る（任意）: トポロジのマスク・決まった時間の途絶（sim/faults.py）。Medium を参照
 
 再現しないもの（必要になったら足す）:
     - E220 のサブパケット分割（subpacket_size を超える長さ）。現行のパケットは 200B 未満
@@ -80,13 +81,32 @@ class Transmission:
     end: float
 
 
+CUT_MODES = ("blackout", "filter")
+
+
 class Medium:
-    """全ノードが共有する 1 チャネル。"""
+    """全ノードが共有する 1 チャネル。
+
+    リンクを「切る」方法は 2 つある（どちらも既定ではなし）:
+        mask   : トポロジにあるリンク（frozenset({a, b}) の集合）だけを残す。ずっと切れたまま
+        faults : sim/faults.py の FaultSchedule。決まった時間だけ切れる（途絶）
+    切ったリンクの扱い（cut_mode）:
+        "blackout" : 信号も干渉も届かない（遮蔽物で電波が届かないのに近い）。切ったリンクは受信の
+                     判定に出てこない（マスク）か、本来届くリンクなら理由 "outage" で数える
+        "filter"   : 受信側が捨てるだけで、電波は干渉として残る（実機の論理的なリンク遮断と同じ）。
+                     理由は "masked" / "outage"
+    """
 
     def __init__(self, positions: dict[int, tuple[float, float]], params: RadioParams,
-                 rng: random.Random):
+                 rng: random.Random, mask: set[frozenset[int]] | None = None,
+                 faults=None, cut_mode: str = "blackout"):
+        if cut_mode not in CUT_MODES:
+            raise ValueError("cut_mode は {} のいずれか（現在 {}）".format("/".join(CUT_MODES), cut_mode))
         self.params = params
         self.rng = rng
+        self.mask = mask
+        self.faults = faults
+        self.cut_mode = cut_mode
         self.positions = dict(positions)
         self._mean: dict[tuple[int, int], float] = {}
         addrs = sorted(positions)
@@ -102,15 +122,32 @@ class Medium:
         return self._mean[(a, b)]
 
     def neighbors(self, a: int, margin_db: float = 0.0) -> list[int]:
-        """平均 RSSI が感度 + margin_db 以上の相手。"""
+        """平均 RSSI が感度 + margin_db 以上の相手（マスクで切ったリンクは除く。途絶は見ない）。"""
         th = self.params.sensitivity + margin_db
-        return [b for b in self.positions if b != a and self._mean[(a, b)] >= th]
+        return [b for b in self.positions
+                if b != a and self._mean[(a, b)] >= th and not self.masked(a, b)]
+
+    def masked(self, a: int, b: int) -> bool:
+        return self.mask is not None and frozenset((a, b)) not in self.mask
+
+    def _cut(self, a: int, b: int, t0: float, t1: float) -> str | None:
+        """リンク a–b が [t0, t1] で切れていれば理由（"masked" / "outage"）を返す。"""
+        if self.masked(a, b):
+            return "masked"
+        if self.faults is not None and self.faults.is_down(a, b, t0, t1):
+            return "outage"
+        return None
+
+    def _blocks_energy(self, a: int, b: int, t0: float, t1: float) -> bool:
+        """a の電波が b に（干渉としても）届かないか。"""
+        return self.cut_mode == "blackout" and self._cut(a, b, t0, t1) is not None
 
     def channel_busy(self, node: int, now: float) -> bool:
         cs = self.params.carrier_sense_dbm
         if cs is None:
             return False
         return any(t.start <= now < t.end and t.sender != node and self._mean[(t.sender, node)] >= cs
+                   and not self._blocks_energy(t.sender, node, now, now)
                    for t in self._recent)
 
     def begin(self, tx: Transmission) -> None:
@@ -121,19 +158,28 @@ class Medium:
     def receptions(self, tx: Transmission, is_alive) -> list[tuple[int, int | None, str]]:
         """送信 tx が終わった時点で、各ノードが受信できたかを判定する。
 
-        Returns: [(receiver, 受信 RSSI or None, 理由)]  理由: ok / weak / collision / half_duplex / noise
+        Returns: [(receiver, 受信 RSSI or None, 理由)]
+            理由: ok / weak / collision / half_duplex / noise / outage / masked
         """
         p = self.params
         results: list[tuple[int, int | None, str]] = []
         floor = p.sensitivity - 3 * p.fading_sigma_db
         overlapping = [t for t in self._recent
                        if t is not tx and t.start < tx.end and t.end > tx.start]
+        cuts = self.mask is not None or self.faults is not None
         for r in self.positions:
             if r == tx.sender or not is_alive(r):
                 continue
             mean = self._mean[(tx.sender, r)]
             if mean < floor:
                 continue
+            if cuts:
+                cut = self._cut(tx.sender, r, tx.start, tx.end)
+                if cut is not None:
+                    # 本来届くリンクだけを数える。blackout のマスクは「リンクがない」のと同じ
+                    if mean >= p.sensitivity and not (cut == "masked" and self.cut_mode == "blackout"):
+                        results.append((r, None, cut))
+                    continue
             rssi = mean + (self.rng.gauss(0, p.fading_sigma_db) if p.fading_sigma_db else 0.0)
             if rssi < p.sensitivity:
                 if mean >= p.sensitivity:   # 本来届くリンクがフェージングで落ちたときだけ数える
@@ -144,6 +190,8 @@ class Medium:
                 continue
             lost = False
             for t in overlapping:
+                if cuts and self._blocks_energy(t.sender, r, t.start, t.end):
+                    continue
                 i_rssi = self._mean[(t.sender, r)]
                 if i_rssi >= p.sensitivity - p.interference_margin_db and rssi - i_rssi < p.capture_db:
                     lost = True
