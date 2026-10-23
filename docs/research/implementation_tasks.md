@@ -1,6 +1,6 @@
 # 実装タスク（卒業研究）
 
-- 作成: 2026-10-23（Phase 5 の成果物）／状態: **P0-1 完了（2026-10-23）。他は未着手**（§0）
+- 作成: 2026-10-23（Phase 5 の成果物）／状態: **P0-1・P0-2 完了（2026-10-23）。他は未着手**（§0）
 - 優先度: **P0** 研究を成立させるために必須 ／ **P1** 主仮説（H1・H2）の検証に必要 ／ **P2** 時間があれば行う発展課題
 - パスは `Raspberry/` からの相対パス。見積もりは 1 人・実働日
 
@@ -17,6 +17,10 @@
 | ID | 状態 | ブランチ（`Raspberry/`） | メモ |
 |---|---|---|---|
 | P0-1 | 完了 2026-10-23 | `feature/research-sim-faults` | 新規 `lpwa/sim/faults.py`、`Medium` のマスク・途絶（`cut_mode` = blackout / filter）、`SimNode` の世代番号つき停止・再起動、`Metrics` の締切つき到達率・アプリ層の重複・配送 1 件あたりのコスト・障害の前後、実験 ID（本文の先頭 10 バイト）、`line3`/`diamond4`/`ladder6`、CLI の `--faults`/`--cut-mode`/`--taus`/`--role`/`--default-role`/`--messages-out`。テスト `lpwa/tests/test_sim_faults.py`（20 件）とゴールデン値 `lpwa/tests/fixtures/sim_golden.json`（障害なしで変更前と一致することを確認）。`mesh/` は無変更 |
+| P0-2 | 完了 2026-10-23 | 同上 | 新規 `lpwa/sim/gateway_harness.py`（各ノードに `MeshGateway` + `Store(":memory:")`。入力は BLE v2 の MSG フレームを `on_ble_write` へ。`_RouterTap` で送り直しを実験 ID に結びつける。Store は再起動をまたいで残し、再起動後は `MeshGateway` を作り直して `start()`）、engine の `deliver_hooks` / `restart_hooks`、`run_scenario(store_forward="off"/"noretry"/"on", retry_base, retry_max, hold_sec, drain)`、指標 `give_up_*`（T_r）・`resend_per_unicast`・`delivered_after_resend`・`outbox_final_states`・`inbox_unicast_rows`、CLI の `--store-forward`/`--retry-base`/`--retry-max`/`--hold-sec`/`--drain`。テスト 8 件追加（計 28 件、全体 119 件）。`mesh/`・`gateway.py`・`store.py` は無変更。T_r の結果は [experiment_plan.md](experiment_plan.md) §2.1 |
+| — | 確認（P0-2 で再現） | 同上 | 監査で予想した「ACK だけが失われると送り直しがアプリ層の重複になる」（[system_audit.md](system_audit.md) §1.3-1）を、`line3` で送信元–中継のリンクを ACK の戻りの時間だけ切って再現した（`test_lost_ack_makes_app_level_duplicate`）。受信箱の件数とルーターがアプリ層へ渡した回数は一致する |
+| — | 既存の不安定なテスト（P0-2 で発見、未修正） | — | `tests/test_bridge_v2.py` `test_ble_roundtrip_over_mesh` が、PC の負荷が高いと失敗する（2026-10-23、単独で 8 回中 3 回。**変更前の HEAD でも同じ 3/8**）。ブロードキャストの配送状態の通知（20ms 間隔で書き出す）が出る前に `statuses(101)[0]` を確かめているため。シミュレータの変更とは無関係。直すなら待ち条件に配送状態を加える |
+| — | 発見（P0-2） | — | シミュレーションの `diamond4` で、ウォームアップ 120 秒のあいだに送信元が宛先の鍵を受け取れない seed が 50 中 8 あった。「鍵交換済み」という統制条件を満たすため P1-8 を追加 |
 | — | 修正（P0-1 の途中で発見） | 同上 | 既存の `--routers N`（ROUTER 役の指定）が `routed_v2` では黙って無視されていた（`ReliableRouter` が `roles` を `**kw` で受けるため、シグネチャの判定をすり抜けていた）。`scenarios._accepts` で親クラスまでたどるように直した。`ROUTING_PLAN.md` の結果は `managed_v2` でしか `--routers` を使っていないので影響しない |
 
 ---
@@ -39,6 +43,7 @@
 | P1-5 | P1 | シミュレーション実験 E1〜E3（校正前 → 校正後）の実行と整理 | `lpwa/experiments/E1..E3/`、`docs/research/results_sim.md`（新規） | P0-1, P0-2, P1-4（校正後は P0-5） | 各条件 50 seed。校正前・後の両方の結果を表にする | 3 日 |
 | P1-6 | P1 | 実機実験: E1（T1・T2）、E2（代表 2 条件）、E3（2 水準） | `lpwa/experiments/`、生ログ（リポジトリ外）と SHA-256 一覧 | P0-4〜P0-6, P1-1〜P1-3 | 予備実験 → 試行回数の決定と記録（§7.3）→ 本番。中止した試行も理由つきで残る | 屋内外で 6〜8 日 |
 | P1-7 | P1 | シミュレーションと実機の一致の検証（E4） | `docs/research/results_validation.md`（新規） | P1-5, P1-6 | T1・T2 の代表条件の比較表と、外れた場合の原因の検討 | 1 日 |
+| P1-8 | P1 | シミュレーションで鍵を事前に配る（全ノードの NodeDB に互いの鍵を入れてから始める）オプション。実機の「鍵交換済み」と条件をそろえる | `lpwa/sim/scenarios.py`（`run_scenario(prekeyed=True)` で `identity` と `NodeDB` を前もって作って渡す） | P0-2 | (1) `diamond4` の 50 seed すべてで鍵待ち（`key_wait`）が 0 (2) 既定（無効）ではゴールデン値と一致 | 0.5 日 |
 | P2-1 | P2 | M5: リンクの回復を契機にした送り直し（宛先方向のノードの電波を聞いたら送信箱の次回時刻を前倒し） | `lpwa/mesh/gateway.py`（`on_event` に契機を追加）、`lpwa/mesh/reliable.py`（隣ノードを聞いたときのイベントを出すだけ）、テスト | P0-2 | 既定は無効。シミュレーションで M4 と比べ、遅延と送信数の変化を出す | 2 日 + 評価 1 日 |
 | P2-2 | P2 | 中継ノードでの蓄積（カストディ転送） | `lpwa/mesh/reliable.py` ほか（大きな変更） | P0-2 | — | 1〜2 週（**卒業研究の期間内では推奨しない**） |
 | P2-3 | P2 | 送り直しでの重複への対策（送り直しでもメッシュの `msg_id` を保つ、または宛先でアプリ層の ID による重複排除） | `lpwa/mesh/gateway.py`、`lpwa/mesh/store.py`、場合により `mesh/bleproto.py` | E2 の結果 | 対策の前後で DupApp を比べる。BLE プロトコルやパケット形式を変える場合はアプリ側（`lib/bleProtocol.ts`）と同時に変える | 1〜2 日 |

@@ -240,6 +240,7 @@ python3 -m sim --router routed_v2 --scenario pairs20f   # ACK・経路学習と�
 - 障害（`sim/faults.py`）: 決まった時間のリンクの途絶・ランダムな断続・ノードの停止と再起動（鍵と NodeDB は引き継ぎ、経路表などは消える）。`--faults` に JSON で渡す
 - 切ったリンクの扱い `--cut-mode`: `blackout`（信号も干渉も届かない。既定）/ `filter`（受信側が捨てるだけで干渉は残る。実機の論理的なリンク遮断と同じ）
 - 追加の指標: 締切つき到達率、アプリ層の重複、届いた 1 件あたりの送信数・電波の占有時間、障害の前後の到達率。`--messages-out` でメッセージ単位の JSONL
+- 蓄積転送 `--store-forward`（`sim/gateway_harness.py`）: `off`（ルーターに直接送る。既定）/ `noretry`（送信箱を通すが送り直さない）/ `on`（実機と同じ送信箱で 5 分〜1 時間おきに送り直す）。`MeshGateway`・`Store` は実機と同じコード。ルーターがあきらめるまでの時間（T_r）・送り直しの回数・送信箱の最終状態も出す。長い途絶を見るときは `--drain` で試行の終わりを延ばす
 - 障害を指定しなければ、結果は障害モデルを入れる前と同じ（`tests/fixtures/sim_golden.json` で確認）
 
 ```bash
@@ -249,6 +250,8 @@ cat > faults.json <<'EOF'
 EOF
 python3 -m sim --router routed_v2 --scenario diamond4 --seeds 20 --faults faults.json --messages-out m.jsonl
 python3 -m sim --router managed_v2 --scenario diamond4 --default-role CLIENT_MUTE --role 2=ROUTER   # 固定中継
+python3 -m sim --router routed_v2 --scenario diamond4 --seeds 20 --faults faults.json \
+    --store-forward on --drain 3600   # 送信箱で送り直す（noretry と比べる）
 ```
 
 ---
