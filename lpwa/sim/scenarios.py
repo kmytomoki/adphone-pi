@@ -30,6 +30,8 @@ from typing import Callable
 
 from mesh import ROUTERS
 from mesh.core import NodeContext
+from mesh.identity import AnnounceInfo, Identity
+from mesh.nodedb import NodeDB
 
 from .engine import Simulator
 from .faults import Fault, compile_faults, resolve_stop_nodes
@@ -114,6 +116,7 @@ class Scenario:
     links: Links | None = None        # トポロジのマスク（このリンクだけが届く）。None なら距離で決まる
     cut_mode: str = "blackout"        # マスク・途絶で切ったリンクの扱い（sim/radio.py Medium）
     faults: list[Fault] = field(default_factory=list)            # sim/faults.py の障害
+    prekeyed: bool = False            # True: 全ノードが互いの鍵を知った状態で始める（鍵交換済み）
 
 
 def _line_spacing(p: RadioParams) -> float:
@@ -144,15 +147,15 @@ SCENARIOS: dict[str, Scenario] = {s.name: s for s in [
     Scenario("line3", "T1: 直線 S(1)–R(2)–D(3)。代替経路なし",
              lambda p, rng: line(3, _small_spacing(p)), fixed_shadowing=False,
              links=LINE3_LINKS, flows=[(1, 3)], unicast_ratio=1.0, messages=20,
-             mean_interval=30.0, warmup=120.0, drain=120.0),
+             mean_interval=30.0, warmup=120.0, drain=120.0, prekeyed=True),
     Scenario("diamond4", "T2: ダイヤモンド S(1)–{R1(2), R2(3)}–D(4)",
              lambda p, rng: diamond(_small_spacing(p)), fixed_shadowing=False,
              links=DIAMOND4_LINKS, flows=[(1, 4)], unicast_ratio=1.0, messages=20,
-             mean_interval=30.0, warmup=120.0, drain=120.0),
+             mean_interval=30.0, warmup=120.0, drain=120.0, prekeyed=True),
     Scenario("ladder6", "T3: はしご S(1)–{R1(2), R2(3)}–{R3(4), R4(5)}–D(6)",
              lambda p, rng: ladder(_small_spacing(p)), fixed_shadowing=False,
              links=LADDER6_LINKS, flows=[(1, 6)], unicast_ratio=1.0, messages=20,
-             mean_interval=30.0, warmup=120.0, drain=120.0),
+             mean_interval=30.0, warmup=120.0, drain=120.0, prekeyed=True),
 ]}
 
 # 既定（python3 -m sim）で回すシナリオ
@@ -168,7 +171,8 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
                  taus: tuple[float, ...] = DEFAULT_TAUS, cut_mode: str | None = None,
                  with_records: bool = False, store_forward: str = "off",
                  retry_base: float = 300.0, retry_max: float = 3600.0,
-                 hold_sec: float = 24 * 3600, drain: float | None = None) -> dict:
+                 hold_sec: float = 24 * 3600, drain: float | None = None,
+                 prekeyed: bool | None = None) -> dict:
     """シナリオを 1 回実行して集計結果を返す。
 
     routers       : 直接届く相手が多い順に、この台数を ROUTER 役にする（役割を持つルーティングのみ）
@@ -182,6 +186,8 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
     retry_base / retry_max / hold_sec : 送信箱の送り直しの間隔の初期値・上限と保持期間（"on" のとき）
     drain         : 最後のメッセージの後に待つ秒数（シナリオの drain を上書き）。蓄積転送の評価では
                     途絶の長さ + 送り直しの間隔より長くする
+    prekeyed      : True なら全ノードが互いの鍵を知った状態で始める（実機の「鍵交換済み」と同じ条件）。
+                    None ならシナリオの prekeyed。鍵を持つルーター（managed_v2 / routed_v2）のみ
     """
     if store_forward not in STORE_FORWARD:
         raise ValueError("store_forward は {} のいずれか（現在 {}）".format(
@@ -218,11 +224,26 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
                 holder["harness"].forward_event(addr, event, info)
         return {**rparams, "on_event": on_event}
 
+    keyed = scenario.prekeyed if prekeyed is None else prekeyed
+    if keyed and not (_accepts(router_cls, "identity") and _accepts(router_cls, "nodedb")):
+        if prekeyed:
+            raise ValueError("{} は鍵を持たないので prekeyed は使えません".format(router))
+        keyed = False       # シナリオの既定で有効でも、鍵を持たないルーター（flood_v1）では無視する
+
     def factory(ctx: NodeContext):
-        return router_cls(ctx, **kw_for(ctx))
+        kw = kw_for(ctx)
+        if keyed:
+            # 鍵はルーターが自分で作るときと同じ引き方（ノードの乱数から 64 バイト）で作る。
+            # 鍵の値も、その後の乱数の並びも、prekeyed でないときと同じになる
+            rnd = ctx.random()
+            kw["identity"] = Identity.from_seed(bytes(rnd.getrandbits(8) for _ in range(64)))
+            kw["nodedb"] = NodeDB()
+        return router_cls(ctx, **kw)
 
     sim = Simulator(positions, factory, params, seed=sim_seed, mask=mask, cut_mode=cmode)
     holder["sim"] = sim
+    if keyed:
+        _share_keys(sim)
     harness = None
     if store_forward != "off":
         harness = holder["harness"] = GatewayHarness(sim, store_forward, retry_base=retry_base,
@@ -303,6 +324,7 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
         "cut_mode": cmode,
         "stopped_nodes": stopped,
         "faults": [_fault_desc(f) for f in all_faults],
+        "prekeyed": keyed,
         "store_forward": store_forward,
         "outbox": ({"retry_base": retry_base, "retry_max": retry_max, "hold_sec": hold_sec}
                    if store_forward == "on" else None),
@@ -332,6 +354,17 @@ def _send(sim: Simulator, src: int, dest: int, payload: bytes,
         return
     key = node.router.send(dest, payload)
     sim.metrics.on_origin(key, record)
+
+
+def _share_keys(sim: Simulator) -> None:
+    """全ノードの NodeDB に、他の全ノードの鍵・役割・名前を ANNOUNCE を受けたのと同じ形で入れる。"""
+    routers = {a: n.router for a, n in sim.nodes.items()}
+    for a, r in routers.items():
+        for b, other in routers.items():
+            if a != b:
+                info = AnnounceInfo(other.identity.ed_pub, other.identity.dh_pub, other.role,
+                                    other.node_name)
+                r.nodedb.learn(b, info, sim.now)
 
 
 def _accepts(router_cls: type, name: str) -> bool:

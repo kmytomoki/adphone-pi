@@ -101,6 +101,9 @@ def main(argv: list[str] | None = None) -> int:
     g3.add_argument("--retry-max", type=float, default=3600.0, help="送信箱の送り直しの間隔の上限（秒）")
     g3.add_argument("--hold-sec", type=float, default=24 * 3600, help="送信箱の保持期間（秒）")
     g3.add_argument("--drain", type=float, help="最後のメッセージの後に待つ秒数（シナリオの値を上書き）")
+    g3.add_argument("--prekeyed", action=argparse.BooleanOptionalAction, default=None,
+                    help="全ノードが互いの鍵を知った状態で始める（v2 のみ。既定はシナリオの値: "
+                         "line3 / diamond4 / ladder6 は有効）")
     args = ap.parse_args(argv)
 
     names = DEFAULT_SCENARIOS if args.scenario == "all" else [args.scenario]
@@ -167,7 +170,8 @@ def main(argv: list[str] | None = None) -> int:
                                 faults=faults, run_no=seed, taus=taus, cut_mode=args.cut_mode,
                                 with_records=bool(args.messages_out),
                                 store_forward=args.store_forward, retry_base=args.retry_base,
-                                retry_max=args.retry_max, hold_sec=args.hold_sec, drain=args.drain)
+                                retry_max=args.retry_max, hold_sec=args.hold_sec, drain=args.drain,
+                                prekeyed=args.prekeyed)
                    for seed in range(1, args.seeds + 1)]
         for r in results:
             for m in r.pop("messages", []):

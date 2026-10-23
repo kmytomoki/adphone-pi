@@ -300,6 +300,38 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual((s["unicast_delivery_pre_fault"], s["unicast_delivery_post_fault"]), (1.0, 0.0))
 
 
+class PrekeyedTest(unittest.TestCase):
+    """鍵を事前に配る（P1-8）。実機の「鍵交換済み」と同じ条件で始める。"""
+
+    def test_no_key_wait_on_any_seed(self):
+        for seed in range(1, 51):
+            r = run_scenario(SCENARIOS["diamond4"], "routed_v2", seed, dict(_V2))
+            ev = r["router_events"]
+            self.assertTrue(r["prekeyed"])
+            self.assertEqual((ev.get("key_wait", 0), ev.get("send_expired", 0)), (0, 0), seed)
+            # 事前に配った鍵と ANNOUNCE で名乗る鍵が同じ（違えば TOFU の不一致が出る）
+            self.assertEqual(r["router_stats"].get("key_conflicts", 0), 0, seed)
+            self.assertNotIn("peer", ev)            # 新しい相手として学ぶことがない
+
+    def test_can_turn_off(self):
+        r = run_scenario(SCENARIOS["diamond4"], "routed_v2", 1, dict(_V2), prekeyed=False)
+        self.assertFalse(r["prekeyed"])
+        self.assertIn("peer", r["router_events"])
+
+    def test_restart_keeps_shared_keys(self):
+        r = run_scenario(SCENARIOS["diamond4"], "routed_v2", 1, dict(_V2),
+                         faults=[NodeStop(2, at=60, down_for=120)])
+        self.assertEqual(r["node_restarts"], 1)
+        self.assertEqual(r["router_stats"].get("key_conflicts", 0), 0)
+        self.assertEqual(r["router_events"].get("key_wait", 0), 0)
+
+    def test_flood_v1_has_no_keys(self):
+        with self.assertRaises(ValueError):
+            run_scenario(SCENARIOS["line3"], "flood_v1", 1, prekeyed=True)
+        r = run_scenario(SCENARIOS["line3"], "flood_v1", 1)   # シナリオの既定は黙って無視する
+        self.assertFalse(r["prekeyed"])
+
+
 class StoreForwardTest(unittest.TestCase):
     """送信箱（MeshGateway + Store）をシミュレータに載せたとき（P0-2）。"""
 
