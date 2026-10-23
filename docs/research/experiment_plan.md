@@ -171,9 +171,13 @@ python3 -m sim --router routed_v2 --scenario diamond4 --seeds 50 --faults iso4.j
 
 ### 5.1 形式
 
-- 1 ノード・1 試行につき 1 ファイル: `logs/<run_id>/<node_addr>.jsonl`（UTF-8、1 行 1 イベント）
-- 最初の行はヘッダ（`event: "header"`）: `run_id`、`node`、`git_rev`、`router`、`setting_ini`（全文）、`os`、`python`、`clock_offset_ms`
-- シミュレーションも同じ形式で出せるようにする（P0-1）。実機とシミュレーションのログを同じ分析スクリプトで読むため
+**実装: `lpwa/mesh/explog.py`（P0-3, 2026-10-23）。** 実機は環境変数 `ADREN_EXPLOG_DIR`（と `ADREN_EXPLOG_RUN`）があるときだけ書く。シミュレーションは `python3 -m sim --event-log DIR`。
+
+- 1 ノード・1 試行につき 1 ファイル: `<ADREN_EXPLOG_DIR>/<run_id>/<node_addr>.jsonl`（UTF-8、1 行 1 イベント）。同じ `run_id` でプロセスを起動し直したら追記し、新しい `header` 行から `seq` が 0 に戻る（ノードの停止・再起動の実験で使う）
+- 最初の行はヘッダ（`event: "header"`）: `git_rev`、`os`、`python`、`pid`、`sf`、`bw_hz`、`clock_offset_ms`（P1-3 までは null）、`program`（mesh_node / bridge / sim）、`routing`、`role`、`setting_ini`（全文。**`group_key_hex` の値は伏せる**）。続いて `run_start`、`router`（ルーターの名前・役割・hop_limit・指紋）
+- シミュレーションも同じ形式（時刻は仮想時刻）。実機とシミュレーションのログを同じ分析スクリプトで読むため
+- 1 行ごとに flush、30 秒ごとと終了時に fsync。書き込みに失敗したらそのロガーだけ止め、無線のループは止めない。200MB を超えたら書くのをやめる
+- 目安: この PC で 1 イベント約 50µs、1 イベント約 380 バイト（2026-10-23。実機の値は P0-4 の予備機で測る）
 
 ### 5.2 共通の項目
 
@@ -198,16 +202,22 @@ python3 -m sim --router routed_v2 --scenario diamond4 --seeds 50 --faults iso4.j
 | `event` | 記録する場所 | 項目 |
 |---|---|---|
 | `run_start` / `run_end` | 全ノード | — |
-| `submit` | 送信元 | `exp_id`、`dest`、`len` |
-| `tx` | 全ノード（`RealtimeNode.transmit` / `SimNode.transmit`） | `kind`（origin/relay/retry/ack/hop_ack/nack/announce…, `TxMeta.kind`）、`src`、`msg_id`、`type`、`dest`、`attempt`、`hop_limit`、`hops_taken`、`path`、`len`、`airtime_est`（`airtime.lora_airtime`）、送信元なら `exp_id` |
-| `rx` | 全ノード（`on_receive` の直前） | `src`、`msg_id`、`type`、`dest`、`attempt`、`last_hop`、`hops_taken`、`len`、`rssi`、`dup`（重複キャッシュにあったか）、`dropped`（論理遮断で捨てたか） |
-| `deliver` | 宛先 | `src`、`msg_id`、`exp_id`、`hops` |
-| `router_event` | 全ノード（`on_event`） | `name`（delivered/send_failed/broadcast_relayed/broadcast_unconfirmed/key_wait/…）と内容 |
-| `relay_cancel` / `hop_retry` / `link_fail` / `budget_drop` | 全ノード | ルーター内部の判断。`RouterStats` のカウンタと突き合わせる |
-| `outbox` | 送信元（M4） | `row_id`、`exp_id`、`state`、`retries`、`next_try_at`、`mesh_msg_id` |
-| `fault` | 記録用 PC / 対象ノード | `kind`（node_stop/node_start/link_down/link_up）、対象 |
-| `noise` | 全ノード | 環境ノイズ RSSI（試行前後） |
-| `stats` | 全ノード（`run_end` 時） | `RouterStats` の全カウンタ |
+| `router` | 全ノード（起動時・再起動後） | `name`、`role`、`hop_limit`、`fingerprint` |
+| `submit` | 送信元（実験用ノード P0-4 が呼ぶ） | `exp_id`、`dest`、`key_src`、`key_msg_id`（実験 ID とメッシュの鍵の対応） |
+| `tx` | 全ノード（`RealtimeNode.transmit` / `SimNode.transmit`。電波に出す前、送信キューに入れた時点） | `kind`（`TxMeta.kind`: origin/relay/retry/ack/hop_ack/nack/announce）、`key_src`・`key_msg_id`（`TxMeta.key`）、パケットのヘッダ（`type`・`src`・`dest`・`msg_id`・`attempt`・`frag`・`frags`・`hop_limit`・`hop_start`・`hops_taken`・`last_hop`・`path`・`flags`・`direct`）、`len`、`airtime_est`。v2 でないパケットは `decoded: false` |
+| `rx` | 全ノード（`on_receive` の直前） | パケットのヘッダ（`tx` と同じ）、`len`、`rssi`、`first_seen`（そのノードでその重複キー `(src, msg_id, 断片, 試行)` を初めて見たか。ロガーが自分で覚える）、`dropped`（論理遮断で捨てたか。P1-1 で使う） |
+| `rx_bad` | 全ノード | 読めないパケットの `len`・`rssi` |
+| `deliver` | 宛先 | `src`、`dest`、`msg_id`、`hops`、`len`、`exp_id`。**本文は残さない** |
+| `router_event` | 全ノード（`on_event`） | `name`（delivered/send_failed/broadcast_relayed/broadcast_unconfirmed/key_wait/peer/…）と `info` |
+| `stats` | 全ノード（60 秒ごとと `run_end` の直前） | `values`（`RouterStats` の全カウンタ）と `delta`（前回からの差分） |
+| `outbox` | 送信箱を使うノード（`LoggingStore`） | `op`（add / update / recover / inbox）、`row_id`、`exp_id`、変えた項目（`state`・`retries`・`next_try_at`・`mesh_msg_id`・`hops`）。受信箱は `inbox_seq`・`duplicate` |
+| `fault` | 記録用 PC | `kind`（node_stop/node_start/link_down/link_up）、対象。**P1-2 で実装** |
+| `noise` | 全ノード | 環境ノイズ RSSI（試行前後）。E220 の設定モードでの読み出しが要るので **P1-2 で実装** |
+
+**計画からの変更（P0-3）**:
+- 中継の取りやめ・区間の再送・リンクの失敗・送信予算での中継停止は、ルーターを変えないと 1 件ずつは取れない（外にはカウンタしか出ていない）。代わりに `stats` の `delta` で「いつ・何回」を残す。区間の再送は、同じノードが同じ重複キー（`src`・`msg_id`・`frag`・`attempt`）の `tx` を 2 回以上出したことから分析側で数える
+- `deliver` に本文を残さない（実証・訓練で本物の連絡が流れうるため）。実験 ID と長さだけ
+- シミュレーションの `tx` は実機と同じく送信キューに入れた時点で記録する。集計（`Metrics`）の送信数は電波に出した時点なので、送信の待ちの間にノードを止めた場合だけ件数がずれる
 
 ---
 

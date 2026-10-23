@@ -182,6 +182,21 @@ gbcast 全体連絡：断水しています   # グループ鍵ブロードキ�
 ./lpwa.sh service log       # ログを追う
 ```
 
+### 実験用のログ（研究用・既定では無効）
+
+環境変数 `ADREN_EXPLOG_DIR` を付けて起動したときだけ、送信・受信・中継・配送・配送状態の変化を
+JSONL で `<ADREN_EXPLOG_DIR>/<ADREN_EXPLOG_RUN>/<自ノードのアドレス>.jsonl` に書く（`lpwa/mesh/explog.py`）。
+本文は書かない（実験 ID と長さだけ）。`setting.ini` のグループ鍵も伏せる。形式は
+[docs/research/experiment_plan.md](docs/research/experiment_plan.md) §5。
+
+```bash
+ADREN_EXPLOG_DIR=$HOME/explog ADREN_EXPLOG_RUN=E1-T2-r01 python3 mesh_node.py
+```
+
+systemd のブリッジで使うときは、`systemctl edit adphone-bridge` で `[Service]` に
+`Environment=ADREN_EXPLOG_DIR=/home/pi/explog` と `Environment=ADREN_EXPLOG_RUN=<試行ID>` を足す。
+**実証・訓練で使う機材では、実証が終わるまで有効にしない**（`docs/hardware/productization/test_plan.md` のルール）。
+
 ### BLE がつながらないとき
 
 ```bash
@@ -241,6 +256,7 @@ python3 -m sim --router routed_v2 --scenario pairs20f   # ACK・経路学習と�
 - 切ったリンクの扱い `--cut-mode`: `blackout`（信号も干渉も届かない。既定）/ `filter`（受信側が捨てるだけで干渉は残る。実機の論理的なリンク遮断と同じ）
 - 追加の指標: 締切つき到達率、アプリ層の重複、届いた 1 件あたりの送信数・電波の占有時間、障害の前後の到達率。`--messages-out` でメッセージ単位の JSONL
 - 蓄積転送 `--store-forward`（`sim/gateway_harness.py`）: `off`（ルーターに直接送る。既定）/ `noretry`（送信箱を通すが送り直さない）/ `on`（実機と同じ送信箱で 5 分〜1 時間おきに送り直す）。`MeshGateway`・`Store` は実機と同じコード。ルーターがあきらめるまでの時間（T_r）・送り直しの回数・送信箱の最終状態も出す。長い途絶を見るときは `--drain` で試行の終わりを延ばす
+- イベントログ `--event-log DIR`: 実機の実験用ログと同じ形式（JSONL）で、ノードごとの送信・受信・配送を書く。分析スクリプトの検算用
 - 鍵の事前配布 `--prekeyed`: 全ノードが互いの鍵を知った状態で始める（実機の「鍵交換済み」と同じ条件）。研究用の `line3`・`diamond4`・`ladder6` は既定で有効、既存のシナリオは無効
 - 障害を指定しなければ、結果は障害モデルを入れる前と同じ（`tests/fixtures/sim_golden.json` で確認）
 
