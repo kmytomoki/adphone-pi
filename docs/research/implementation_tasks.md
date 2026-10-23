@@ -1,6 +1,6 @@
 # 実装タスク（卒業研究）
 
-- 作成: 2026-10-23（Phase 5 の成果物）／状態: **P0-1・P0-2・P0-3・P1-8 完了（2026-10-23）。他は未着手**（§0）
+- 作成: 2026-10-23（Phase 5 の成果物）／状態: **P0-1・P0-2・P0-3・P1-8 完了、P0-4 は実装済みで予備機での確認待ち（2026-10-23）。他は未着手**（§0）
 - 優先度: **P0** 研究を成立させるために必須 ／ **P1** 主仮説（H1・H2）の検証に必要 ／ **P2** 時間があれば行う発展課題
 - パスは `Raspberry/` からの相対パス。見積もりは 1 人・実働日
 
@@ -22,6 +22,7 @@
 | — | 既存の不安定なテスト（P0-2 で発見、未修正） | — | `tests/test_bridge_v2.py` `test_ble_roundtrip_over_mesh` が、PC の負荷が高いと失敗する（2026-10-23、単独で 8 回中 3 回。**変更前の HEAD でも同じ 3/8**）。ブロードキャストの配送状態の通知（20ms 間隔で書き出す）が出る前に `statuses(101)[0]` を確かめているため。シミュレータの変更とは無関係。直すなら待ち条件に配送状態を加える |
 | — | 発見（P0-2） | — | シミュレーションの `diamond4` で、ウォームアップ 120 秒のあいだに送信元が宛先の鍵を受け取れない seed が 50 中 8 あった。「鍵交換済み」という統制条件を満たすため P1-8 を追加 |
 | P0-3 | 完了 2026-10-23（実機での確認は P0-4） | 同上 | 新規 `lpwa/mesh/explog.py`（`ExpLog`・`LoggingStore`・実験 ID の形式。`sim/metrics.py` の実験 ID はここから読む）、`mesh/realtime.py` に `explog` 引数とフック 3 か所、`mesh_node.py`・`ble_final_version/adphone_ble_lpwa_bridge.py` は `ADREN_EXPLOG_DIR` があるときだけ有効（ブリッジは `LoggingStore` も）、シミュレータの `--event-log DIR`（`run_scenario(event_log_dir=...)`）。テスト `lpwa/tests/test_explog.py` 12 件（全体 135 件）。ルーターの判断ロジックは無変更。ログ仕様の変更点は [experiment_plan.md](experiment_plan.md) §5.4 の末尾。**実証機には入れていない**（環境変数を設定しなければ無効） |
+| P0-4 | 実装済み 2026-10-23（**予備機での確認は未実施**） | 同上 | 新規 `lpwa/tools/exp_common.py`（実験の設定・方式の対応・送信スケジュール・BLE v2 のフレーム・送信時間の見積もり）、`lpwa/tools/exp_node.py`（`ExperimentNode`。ブリッジが動いていたら起動を拒否、送信予算の 50% を超える設定で警告、`--dry-run`、再起動で過ぎた時刻の分は送らず送信箱は開き直す、ANNOUNCE がそろったかを `ready` に記録）、`lpwa/tools/exp_summary.py`（暫定の集計）、`lpwa/experiments/`（手順と例）。`mesh/explog.py` に `note()` と `submit(resend=...)` を追加。テスト `lpwa/tests/test_exp_node.py` 16 件（偽の無線で直線 3 台・ダイヤモンド 4 台、M0〜M4、途絶、再起動）。`mesh/` のルーター・`gateway.py`・ブリッジは無変更。残り: 予備機で [lpwa/experiments/README.md](../../lpwa/experiments/README.md) §4 の 3 項目 |
 | P1-8 | 完了 2026-10-23 | 同上 | `run_scenario(prekeyed=...)`・`Scenario.prekeyed`・CLI `--prekeyed/--no-prekeyed`。鍵はルーターが自分で作るのと同じ引き方で作り（鍵の値も乱数の並びも変わらない）、全ルーターを作った後に全員の NodeDB へ `learn()` で登録。`line3`/`diamond4`/`ladder6` は既定で有効、既存シナリオは無効。`diamond4` の 50 seed すべてで鍵待ち 0・TOFU の不一致 0。テスト 4 件追加（全体 123 件）。T_r を測り直した（[experiment_plan.md](experiment_plan.md) §2.1。中央値は変わらず） |
 | — | 修正（P0-1 の途中で発見） | 同上 | 既存の `--routers N`（ROUTER 役の指定）が `routed_v2` では黙って無視されていた（`ReliableRouter` が `roles` を `**kw` で受けるため、シグネチャの判定をすり抜けていた）。`scenarios._accepts` で親クラスまでたどるように直した。`ROUTING_PLAN.md` の結果は `managed_v2` でしか `--routers` を使っていないので影響しない |
 

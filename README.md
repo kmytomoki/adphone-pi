@@ -197,6 +197,12 @@ systemd のブリッジで使うときは、`systemctl edit adphone-bridge` で 
 `Environment=ADREN_EXPLOG_DIR=/home/pi/explog` と `Environment=ADREN_EXPLOG_RUN=<試行ID>` を足す。
 **実証・訓練で使う機材では、実証が終わるまで有効にしない**（`docs/hardware/productization/test_plan.md` のルール）。
 
+### 実験用ノード（研究用・予備機のみ）
+
+`lpwa/tools/exp_node.py` は、実験の設定（JSON）に従って M0〜M4 のどれかで起動し、決まったスケジュールで
+実験 ID 入りのメッセージを送ってログを書く（BLE なし）。ブリッジと同じシリアルを使うので、
+ブリッジが動いていると起動しない。手順は [lpwa/experiments/README.md](lpwa/experiments/README.md)。
+
 ### BLE がつながらないとき
 
 ```bash
