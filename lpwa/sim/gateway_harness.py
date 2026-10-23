@@ -51,7 +51,7 @@ class _RouterTap:
 
     def send(self, dest: int, payload: bytes) -> MessageKey:
         key = self._router.send(dest, payload)
-        self._harness._on_router_send(key, payload)
+        self._harness._on_router_send(key, dest, payload)
         return key
 
     def __getattr__(self, name):
@@ -122,17 +122,24 @@ class GatewayHarness:
             self._failed_seq += 1
             self.sim.metrics.on_origin(MessageKey(src, (1 << 32) + self._failed_seq),
                                        self._pending.pop(exp))
+            explog = self.sim.nodes[src].explog
+            if explog is not None:
+                explog.submit(exp, dest, None)
 
-    def _on_router_send(self, key: MessageKey, payload: bytes) -> None:
+    def _on_router_send(self, key: MessageKey, dest: int, payload: bytes) -> None:
         exp = parse_exp_id(payload)
         if exp is None:
             return
         record = self._pending.pop(exp, None)
+        resend = record is None and exp in self._sent_exp
         if record is not None:
             self._sent_exp.add(exp)
             self.sim.metrics.on_origin(key, record)
-        elif exp in self._sent_exp:
+        elif resend:
             self.sim.metrics.on_resend(key, exp, self.sim.now)
+        explog = self.sim.nodes[key.src].explog       # 実機の実験用ノードと同じ submit を残す
+        if explog is not None and (record is not None or resend):
+            explog.submit(exp, dest, key, resend=resend)
 
     # ── メッシュ → 受信箱 ───────────────────────────────────
     def _on_deliver(self, addr: int, delivery: Delivery) -> None:

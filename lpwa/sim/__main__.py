@@ -103,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
     g3.add_argument("--drain", type=float, help="最後のメッセージの後に待つ秒数（シナリオの値を上書き）")
     g3.add_argument("--event-log", metavar="DIR",
                     help="実機と同じ形式のイベントログ（mesh/explog.py）を DIR/<シナリオ>-<ルーター>-s<seed>/ に書く")
+    g3.add_argument("--condition", help="条件の名前（例 E1-T2-M2-stop）。結果・ログのヘッダ・--messages-out に書き、"
+                                        "分析（python3 -m analysis.report）で試行をまとめるのに使う")
     g3.add_argument("--prekeyed", action=argparse.BooleanOptionalAction, default=None,
                     help="全ノードが互いの鍵を知った状態で始める（v2 のみ。既定はシナリオの値: "
                          "line3 / diamond4 / ladder6 は有効）")
@@ -175,11 +177,16 @@ def main(argv: list[str] | None = None) -> int:
                                 with_records=bool(args.messages_out),
                                 store_forward=args.store_forward, retry_base=args.retry_base,
                                 retry_max=args.retry_max, hold_sec=args.hold_sec, drain=args.drain,
-                                prekeyed=args.prekeyed, event_log_dir=args.event_log)
+                                prekeyed=args.prekeyed, event_log_dir=args.event_log,
+                                condition=args.condition)
                    for seed in range(1, args.seeds + 1)]
         for r in results:
+            run = {"scenario": name, "router": args.router, "seed": r["seed"], "condition": args.condition,
+                   "run_id": "{}-{}-s{}".format(name, args.router, r["seed"]),
+                   "store_forward": args.store_forward, "fault_start": r["fault_start"],
+                   "duration": r["duration"], "max_airtime_per_hour": r["max_airtime_per_hour"]}
             for m in r.pop("messages", []):
-                message_rows.append({"scenario": name, "router": args.router, "seed": r["seed"], **m})
+                message_rows.append({**run, **m})
         all_results.extend(results)
         diam = [r["diameter"] for r in results if r["diameter"] is not None]
         row = [

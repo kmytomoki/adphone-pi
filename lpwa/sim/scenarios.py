@@ -174,7 +174,8 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
                  with_records: bool = False, store_forward: str = "off",
                  retry_base: float = 300.0, retry_max: float = 3600.0,
                  hold_sec: float = 24 * 3600, drain: float | None = None,
-                 prekeyed: bool | None = None, event_log_dir: str | None = None) -> dict:
+                 prekeyed: bool | None = None, event_log_dir: str | None = None,
+                 condition: str | None = None) -> dict:
     """シナリオを 1 回実行して集計結果を返す。
 
     routers       : 直接届く相手が多い順に、この台数を ROUTER 役にする（役割を持つルーティングのみ）
@@ -192,6 +193,8 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
                     None ならシナリオの prekeyed。鍵を持つルーター（managed_v2 / routed_v2）のみ
     event_log_dir : 指定すると、実機と同じ形式のイベントログ（mesh/explog.py）を
                     <event_log_dir>/<scenario>-<router>-s<seed>/<ノード>.jsonl に書く
+    condition     : 条件の名前（例 "E1-T2-M2-stop"）。結果とログのヘッダに書き、分析（analysis/）で
+                    試行をまとめるのに使う
     """
     if store_forward not in STORE_FORWARD:
         raise ValueError("store_forward は {} のいずれか（現在 {}）".format(
@@ -256,7 +259,7 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
         run_id = "{}-{}-s{}".format(scenario.name, router, seed)
         _attach_explogs(sim, event_log_dir, run_id, params, scenario=scenario.name, router=router,
                         seed=seed, run_no=run_no, store_forward=store_forward, prekeyed=keyed,
-                        cut_mode=cmode,
+                        cut_mode=cmode, condition=condition,
                         faults=[_fault_desc(f) for f in list(scenario.faults) + list(faults or [])])
     harness = None
     if store_forward != "off":
@@ -295,6 +298,12 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
         sim.metrics.fault_start = schedule.first_start
 
     fail_at = scenario.warmup + (end - scenario.warmup) / 3
+    if run_id:
+        # 分析（analysis/load.py）が障害の前後を分けるための時刻（実機の topology に当たる）
+        for node in sim.nodes.values():
+            node.explog.note("faults", base=scenario.warmup, end=end,
+                             fault_start=sim.metrics.fault_start, stopped=stopped,
+                             legacy_fail_at=fail_at if doomed else None, legacy_doomed=sorted(doomed))
     for a in doomed:
         sim.schedule(fail_at, sim.nodes[a].kill)
 
@@ -342,6 +351,7 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
         "stopped_nodes": stopped,
         "faults": [_fault_desc(f) for f in all_faults],
         "prekeyed": keyed,
+        "condition": condition,
         "event_log": os.path.join(event_log_dir, run_id) if run_id else None,
         "store_forward": store_forward,
         "outbox": ({"retry_base": retry_base, "retry_max": retry_max, "hold_sec": hold_sec}
@@ -372,6 +382,8 @@ def _send(sim: Simulator, src: int, dest: int, payload: bytes,
         return
     key = node.router.send(dest, payload)
     sim.metrics.on_origin(key, record)
+    if node.explog is not None:
+        node.explog.submit(exp_id, dest, key)           # 実機の実験用ノードと同じ submit を残す
 
 
 def _attach_explogs(sim: Simulator, base_dir: str, run_id: str, params: RadioParams, **header) -> None:

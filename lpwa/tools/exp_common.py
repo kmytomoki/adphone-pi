@@ -52,6 +52,7 @@ class ExpConfig:
     # 論理的なリンク遮断（P1-1, mesh/linkfilter.py）。空ならなし:
     #   {"links": [[1, 2], [2, 3]], "outages": [sim/faults.py の書き方], "seed": 1, "cut_mode": "filter"}
     topology: dict = field(default_factory=dict)
+    condition: str | None = None      # 条件の名前（例 "E1-T2-M2-stop"）。分析で試行をまとめるのに使う
 
     def topology_links(self) -> list[tuple[int, int]] | None:
         links = self.topology.get("links")

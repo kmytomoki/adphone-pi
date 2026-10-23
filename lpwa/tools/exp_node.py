@@ -108,7 +108,8 @@ class ExperimentNode:
         self.run_dir = os.path.join(log_dir, cfg.run_id)
         self.explog = ExpLog(os.path.join(self.run_dir, "{}.jsonl".format(self.addr)), self.addr,
                              cfg.run_id, sf=mc.sf, bw_hz=mc.bw_hz, wall=wall, mono=clock,
-                             program="exp_node", method=cfg.method, settings=self.settings,
+                             program="exp_node", method=cfg.method, condition=cfg.condition,
+                             settings=self.settings,
                              exp_config=cfg.to_dict(), routing=self.mc.routing, role=self.mc.role,
                              setting_ini=setting_text)
         self.peers = set(cfg.peers_of(self.addr))
