@@ -25,8 +25,36 @@
 | `start_at` | | 送信の基準時刻（時計の秒, UNIX 時刻）。時刻同期（P1-3）ができたら全ノードで同じ値を入れる。省略すると各ノードの起動時刻 + `warmup` |
 | `hop_limit` | | 既定 3（M0 は 0） |
 | `outbox` | | M4 の `retry_base`（既定 300 秒）・`retry_max`（既定 3600 秒）・`hold_sec`（既定 24 時間） |
+| `topology` | | 論理的なリンク遮断（§1.1）。省略すると遮断しない |
 
-例: [examples/T1-M2.json](examples/T1-M2.json)、[examples/T2-M4.json](examples/T2-M4.json)
+例: [examples/T1-M2.json](examples/T1-M2.json)、[examples/T2-M4.json](examples/T2-M4.json)（屋外で距離を取る場合）、
+[examples/T1-M2-desk.json](examples/T1-M2-desk.json)、[examples/T2-M4-desk-outage.json](examples/T2-M4-desk-outage.json)（机上で遮断表を使う場合）
+
+### 1.1 論理的なリンク遮断（`topology`）
+
+机上に並べると全員が互いに届くので、受信側で「トポロジにないリンク」「途絶中のリンク」から来たパケットを捨てて
+形と途絶を作る（`mesh/linkfilter.py`）。送り手は電波を出すので、送信時間と衝突は本物のまま。
+
+```json
+"topology": {
+  "links": [[1, 2], [2, 3]],
+  "outages": [
+    {"type": "link_outage", "links": [[2, 3]], "start": 0, "duration": 600},
+    {"type": "random_link_outage", "links": "all", "mean_up": 300, "mean_down": 120}
+  ],
+  "seed": 1
+}
+```
+
+- `links`: 届いてよいリンク。省略すると全員が届く（途絶だけを入れたいとき）
+- `outages`: シミュレータの `sim/faults.py` と同じ書き方。時刻は**送信開始からの秒**。`"isolate:N"`（N を切り離す）・`"all"`（トポロジのすべてのリンク）が使える。`node_stop` は書けない（ノードの停止は実験用ノードを止めて起動し直す）
+- `seed`: ランダムな断続の乱数の種（省略すると `schedule_seed`）。**同じ種・同じトポロジならシミュレーションと同じ時刻に切れる**
+- 直前の送り手はパケットのヘッダ（`last_hop`）で判定する。旧方式（v1）のパケットは読めないので捨てずに通す
+- 捨てたパケットはログの `rx` に `dropped: true` と理由（`cut`: masked / outage）で残る。`exp_summary.py` は捨てた数と、遮断したはずのリンクから通ったパケット（あれば警告）を出す
+
+**限界**: 机上では全員が強い電波で届くので、つながっているリンクの品質は屋外より良く、捨てたパケットも強い干渉になる
+（衝突の起き方が屋外と違う）。時刻同期（P1-3）の前は各ノードの送信開始の時刻が起動のずれだけずれるので、
+途絶の始まりと終わりの数秒は片方向だけが切れていることがある。
 
 ## 2. 手順（予備機 2〜4 台）
 
@@ -65,8 +93,9 @@
 - `exp_summary.py` の警告: `seq` の欠番（ログの取りこぼし）、壊れた行（電源断）
 - ノードを止めて起動し直す試行では、同じ `run_id` で起動し直す。過ぎた時刻のメッセージは送らず `skipped` に記録され、M3・M4 の送信箱（`<run_id>/store-<addr>.db`）は残っていた分を送り直す
 
-## 4. 予備機での確認（P0-4 の完了条件）
+## 4. 予備機での確認（P0-4・P1-1 の完了条件）
 
 - [ ] M0・M1・M1+・M2・M3・M4 をそれぞれ 20 件送り、`exp_summary.py` で到達率が出る
 - [ ] 1 時間動かして、ログに欠番がない（`exp_summary.py` の警告なし）。ログを有効にしたときの処理の遅れが問題にならない
 - [ ] `setting.ini` の `group_key_hex` がログに出ていない
+- [ ] 机上の 3 台で `examples/T1-M2-desk.json` を動かし、M2 では 1→3 が届き、同じ設定を `"method": "M0"` にすると届かない（T1 が遮断表で成り立つ）。`exp_summary.py` に「捨てられずに通った」の警告が出ない
