@@ -1,0 +1,385 @@
+{
+ "name": "E1",
+ "seeds": 50,
+ "taus": [
+  30,
+  120,
+  600,
+  3600
+ ],
+ "margin": 0.03,
+ "resamples": 10000,
+ "report_seed": 0,
+ "radio": "校正前（sim/radio.py RadioParams の代表値）",
+ "conditions": [
+  {
+   "condition": "E1-T1-M1-none",
+   "scenario": "line3",
+   "router": "managed_v2",
+   "relays": [
+    2
+   ],
+   "faults": []
+  },
+  {
+   "condition": "E1-T1-M1-stop",
+   "scenario": "line3",
+   "router": "managed_v2",
+   "relays": [
+    2
+   ],
+   "faults": [
+    {
+     "type": "node_stop",
+     "node": 2,
+     "at": 300
+    }
+   ]
+  },
+  {
+   "condition": "E1-T1-M2-none",
+   "scenario": "line3",
+   "router": "managed_v2",
+   "faults": []
+  },
+  {
+   "condition": "E1-T1-M2-stop",
+   "scenario": "line3",
+   "router": "managed_v2",
+   "faults": [
+    {
+     "type": "node_stop",
+     "node": 2,
+     "at": 300
+    }
+   ]
+  },
+  {
+   "condition": "E1-T1-M3-none",
+   "scenario": "line3",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "faults": []
+  },
+  {
+   "condition": "E1-T1-M3-stop",
+   "scenario": "line3",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "faults": [
+    {
+     "type": "node_stop",
+     "node": 2,
+     "at": 300
+    }
+   ]
+  },
+  {
+   "condition": "E1-T2-M1-none",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "relays": [
+    2
+   ],
+   "faults": []
+  },
+  {
+   "condition": "E1-T2-M1-stop",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "relays": [
+    2
+   ],
+   "faults": [
+    {
+     "type": "node_stop",
+     "node": 2,
+     "at": 300
+    }
+   ]
+  },
+  {
+   "condition": "E1-T2-M1+-none",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "relays": [
+    2,
+    3
+   ],
+   "faults": []
+  },
+  {
+   "condition": "E1-T2-M1+-stop",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "relays": [
+    2,
+    3
+   ],
+   "faults": [
+    {
+     "type": "node_stop",
+     "node": 2,
+     "at": 300
+    }
+   ]
+  },
+  {
+   "condition": "E1-T2-M2-none",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "faults": []
+  },
+  {
+   "condition": "E1-T2-M2-stop",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "faults": [
+    {
+     "type": "node_stop",
+     "node": 2,
+     "at": 300
+    }
+   ]
+  },
+  {
+   "condition": "E1-T2-M3-none",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "faults": []
+  },
+  {
+   "condition": "E1-T2-M3-stop",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "faults": [
+    {
+     "type": "node_stop",
+     "node": 2,
+     "at": 300
+    }
+   ]
+  },
+  {
+   "condition": "E1-T3-M1-none",
+   "scenario": "ladder6",
+   "router": "managed_v2",
+   "relays": [
+    2,
+    4
+   ],
+   "faults": []
+  },
+  {
+   "condition": "E1-T3-M1-stop",
+   "scenario": "ladder6",
+   "router": "managed_v2",
+   "relays": [
+    2,
+    4
+   ],
+   "faults": [
+    {
+     "type": "node_stop",
+     "node": 2,
+     "at": 300
+    }
+   ]
+  },
+  {
+   "condition": "E1-T3-M1+-none",
+   "scenario": "ladder6",
+   "router": "managed_v2",
+   "relays": [
+    2,
+    3,
+    4,
+    5
+   ],
+   "faults": []
+  },
+  {
+   "condition": "E1-T3-M1+-stop",
+   "scenario": "ladder6",
+   "router": "managed_v2",
+   "relays": [
+    2,
+    3,
+    4,
+    5
+   ],
+   "faults": [
+    {
+     "type": "node_stop",
+     "node": 2,
+     "at": 300
+    }
+   ]
+  },
+  {
+   "condition": "E1-T3-M2-none",
+   "scenario": "ladder6",
+   "router": "managed_v2",
+   "faults": []
+  },
+  {
+   "condition": "E1-T3-M2-stop",
+   "scenario": "ladder6",
+   "router": "managed_v2",
+   "faults": [
+    {
+     "type": "node_stop",
+     "node": 2,
+     "at": 300
+    }
+   ]
+  },
+  {
+   "condition": "E1-T3-M3-none",
+   "scenario": "ladder6",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "faults": []
+  },
+  {
+   "condition": "E1-T3-M3-stop",
+   "scenario": "ladder6",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "faults": [
+    {
+     "type": "node_stop",
+     "node": 2,
+     "at": 300
+    }
+   ]
+  },
+  {
+   "condition": "E1-T4-M1-none",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "relays": "k_min",
+   "faults": [],
+   "prekeyed": true
+  },
+  {
+   "condition": "E1-T4-M1-stop",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "relays": "k_min",
+   "faults": [
+    {
+     "type": "node_stop",
+     "node": "central",
+     "at": 200
+    }
+   ],
+   "prekeyed": true
+  },
+  {
+   "condition": "E1-T4-M1+-none",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "relays": "k_plus",
+   "faults": [],
+   "prekeyed": true
+  },
+  {
+   "condition": "E1-T4-M1+-stop",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "relays": "k_plus",
+   "faults": [
+    {
+     "type": "node_stop",
+     "node": "central",
+     "at": 200
+    }
+   ],
+   "prekeyed": true
+  },
+  {
+   "condition": "E1-T4-M2-none",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "faults": [],
+   "prekeyed": true
+  },
+  {
+   "condition": "E1-T4-M2-stop",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "faults": [
+    {
+     "type": "node_stop",
+     "node": "central",
+     "at": 200
+    }
+   ],
+   "prekeyed": true
+  },
+  {
+   "condition": "E1-T4-M3-none",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "faults": [],
+   "prekeyed": true
+  },
+  {
+   "condition": "E1-T4-M3-stop",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "faults": [
+    {
+     "type": "node_stop",
+     "node": "central",
+     "at": 200
+    }
+   ],
+   "prekeyed": true
+  }
+ ],
+ "compare": [
+  [
+   "E1-T4-M1+-stop",
+   "E1-T4-M2-stop"
+  ],
+  [
+   "E1-T2-M1+-stop",
+   "E1-T2-M2-stop"
+  ],
+  [
+   "E1-T3-M1+-stop",
+   "E1-T3-M2-stop"
+  ],
+  [
+   "E1-T4-M1+-none",
+   "E1-T4-M2-none"
+  ],
+  [
+   "E1-T1-M1-none",
+   "E1-T1-M1-stop"
+  ],
+  [
+   "E1-T2-M1-none",
+   "E1-T2-M1-stop"
+  ],
+  [
+   "E1-T3-M1-none",
+   "E1-T3-M1-stop"
+  ],
+  [
+   "E1-T4-M1-none",
+   "E1-T4-M1-stop"
+  ]
+ ],
+ "description": "H1: 中継の冗長度（M1 / M1+ / M2、参考 M3）と中継ノードの停止",
+ "criteria": {
+  "H1": "E1-T4-M1+-stop と E1-T4-M2-stop: 到達率の差（M2 − M1+）の 95% 信頼区間が ±0.03 に収まり（equivalent）、かつ届いた 1 件あたりの電波占有時間の比（M2 / M1+）の 95% 信頼区間の下限が 1.2 を超えれば支持。差が許容幅を超えて M2 が高ければ（different で正）不支持",
+  "notes": "T2・T3 では M1+ の中継集合が M2 の中継候補と同じ（送信元と宛先が中継するかだけが違う）ので、判定には使わず確認に使う。M3 は 2 要因以上違うので参考"
+ }
+}

@@ -25,6 +25,7 @@ import sys
 from mesh import ROUTERS
 from mesh.identity import ROLES
 
+from .defaults import router_params as default_router_params
 from .faults import load_faults
 from .metrics import DEFAULT_TAUS
 from .radio import CUT_MODES, RadioParams
@@ -112,23 +113,13 @@ def main(argv: list[str] | None = None) -> int:
 
     names = DEFAULT_SCENARIOS if args.scenario == "all" else [args.scenario]
     radio = RadioParams(sf=args.sf, carrier_sense_dbm=args.lbt)
+    router_params = default_router_params(
+        args.router, ttl=args.ttl, jitter_ms=args.jitter_ms, hop_limit=args.hop_limit,
+        slots_per_neighbor=args.slots_per_neighbor, rssi_span=args.rssi_span, cancel=args.cancel,
+        sf=args.sf, announce_sec=args.announce_sec)
     if args.router == "flood_v1":
-        router_params = {
-            "ttl": args.ttl,
-            "relay_jitter": args.jitter_ms / 1000.0,
-            "announce_interval": 300.0 if args.announce_sec is None else (args.announce_sec or None),
-        }
         desc = "ttl={}  jitter={}ms".format(args.ttl, args.jitter_ms)
     else:
-        router_params = {
-            "hop_limit": args.hop_limit,
-            "slots_per_neighbor": args.slots_per_neighbor,
-            "rssi_span": args.rssi_span,
-            "cancel_threshold": args.cancel,
-            "sf": args.sf,
-            "group_key": bytes(range(32)),   # シミュレーション用の共通グループ鍵
-            "announce_interval": 900.0 if args.announce_sec is None else (args.announce_sec or None),
-        }
         desc = "hop_limit={}  slots/neighbor={}  rssi_span={}  cancel={}  routers={}".format(
             args.hop_limit, args.slots_per_neighbor, args.rssi_span, args.cancel, args.routers)
     if args.prekeyed and args.router == "flood_v1":

@@ -35,3 +35,8 @@ work3/
 *.docx
 *.pptx
 *.xlsx
+
+# シミュレーション実験の生データ（大きい）。集計・図・manifest（report/ の下）はコミットする
+lpwa/results/**/*.jsonl
+lpwa/results/**/messages.csv
+lpwa/results/*/*/E*-*.json

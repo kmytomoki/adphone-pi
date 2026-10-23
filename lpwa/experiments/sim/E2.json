@@ -1,0 +1,533 @@
+{
+ "name": "E2",
+ "seeds": 50,
+ "taus": [
+  30,
+  120,
+  600,
+  3600
+ ],
+ "margin": 0.02,
+ "resamples": 10000,
+ "report_seed": 0,
+ "radio": "校正前（sim/radio.py RadioParams の代表値）",
+ "conditions": [
+  {
+   "condition": "E2-T1-D0000-M3",
+   "scenario": "line3",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [],
+   "drain": 4200
+  },
+  {
+   "condition": "E2-T1-D0000-M4",
+   "scenario": "line3",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [],
+   "drain": 4200
+  },
+  {
+   "condition": "E2-T1-D0090-M3",
+   "scenario": "line3",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:3",
+     "start": 60,
+     "duration": 90
+    }
+   ],
+   "drain": 4290
+  },
+  {
+   "condition": "E2-T1-D0090-M4",
+   "scenario": "line3",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:3",
+     "start": 60,
+     "duration": 90
+    }
+   ],
+   "drain": 4290
+  },
+  {
+   "condition": "E2-T1-D0360-M3",
+   "scenario": "line3",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:3",
+     "start": 60,
+     "duration": 360
+    }
+   ],
+   "drain": 4560
+  },
+  {
+   "condition": "E2-T1-D0360-M4",
+   "scenario": "line3",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:3",
+     "start": 60,
+     "duration": 360
+    }
+   ],
+   "drain": 4560
+  },
+  {
+   "condition": "E2-T1-D0600-M3",
+   "scenario": "line3",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:3",
+     "start": 60,
+     "duration": 600
+    }
+   ],
+   "drain": 4800
+  },
+  {
+   "condition": "E2-T1-D0600-M4",
+   "scenario": "line3",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:3",
+     "start": 60,
+     "duration": 600
+    }
+   ],
+   "drain": 4800
+  },
+  {
+   "condition": "E2-T1-D1800-M3",
+   "scenario": "line3",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:3",
+     "start": 60,
+     "duration": 1800
+    }
+   ],
+   "drain": 6000
+  },
+  {
+   "condition": "E2-T1-D1800-M4",
+   "scenario": "line3",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:3",
+     "start": 60,
+     "duration": 1800
+    }
+   ],
+   "drain": 6000
+  },
+  {
+   "condition": "E2-T1-D3600-M3",
+   "scenario": "line3",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:3",
+     "start": 60,
+     "duration": 3600
+    }
+   ],
+   "drain": 7800
+  },
+  {
+   "condition": "E2-T1-D3600-M4",
+   "scenario": "line3",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:3",
+     "start": 60,
+     "duration": 3600
+    }
+   ],
+   "drain": 7800
+  },
+  {
+   "condition": "E2-T2-D0000-M3",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [],
+   "drain": 4200
+  },
+  {
+   "condition": "E2-T2-D0000-M4",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [],
+   "drain": 4200
+  },
+  {
+   "condition": "E2-T2-D0110-M3",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:4",
+     "start": 60,
+     "duration": 110
+    }
+   ],
+   "drain": 4310
+  },
+  {
+   "condition": "E2-T2-D0110-M4",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:4",
+     "start": 60,
+     "duration": 110
+    }
+   ],
+   "drain": 4310
+  },
+  {
+   "condition": "E2-T2-D0450-M3",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:4",
+     "start": 60,
+     "duration": 450
+    }
+   ],
+   "drain": 4650
+  },
+  {
+   "condition": "E2-T2-D0450-M4",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:4",
+     "start": 60,
+     "duration": 450
+    }
+   ],
+   "drain": 4650
+  },
+  {
+   "condition": "E2-T2-D0600-M3",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:4",
+     "start": 60,
+     "duration": 600
+    }
+   ],
+   "drain": 4800
+  },
+  {
+   "condition": "E2-T2-D0600-M4",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:4",
+     "start": 60,
+     "duration": 600
+    }
+   ],
+   "drain": 4800
+  },
+  {
+   "condition": "E2-T2-D1800-M3",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:4",
+     "start": 60,
+     "duration": 1800
+    }
+   ],
+   "drain": 6000
+  },
+  {
+   "condition": "E2-T2-D1800-M4",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:4",
+     "start": 60,
+     "duration": 1800
+    }
+   ],
+   "drain": 6000
+  },
+  {
+   "condition": "E2-T2-D3600-M3",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:4",
+     "start": 60,
+     "duration": 3600
+    }
+   ],
+   "drain": 7800
+  },
+  {
+   "condition": "E2-T2-D3600-M4",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [
+    {
+     "type": "link_outage",
+     "links": "isolate:4",
+     "start": 60,
+     "duration": 3600
+    }
+   ],
+   "drain": 7800
+  },
+  {
+   "condition": "E2-T4-R0000-M3",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [],
+   "drain": 5400,
+   "prekeyed": true
+  },
+  {
+   "condition": "E2-T4-R0000-M4",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [],
+   "drain": 5400,
+   "prekeyed": true
+  },
+  {
+   "condition": "E2-T4-R0060-M3",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [
+    {
+     "type": "random_link_outage",
+     "links": "all",
+     "mean_up": 1800,
+     "mean_down": 60
+    }
+   ],
+   "drain": 5400,
+   "prekeyed": true
+  },
+  {
+   "condition": "E2-T4-R0060-M4",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [
+    {
+     "type": "random_link_outage",
+     "links": "all",
+     "mean_up": 1800,
+     "mean_down": 60
+    }
+   ],
+   "drain": 5400,
+   "prekeyed": true
+  },
+  {
+   "condition": "E2-T4-R0300-M3",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [
+    {
+     "type": "random_link_outage",
+     "links": "all",
+     "mean_up": 1800,
+     "mean_down": 300
+    }
+   ],
+   "drain": 5400,
+   "prekeyed": true
+  },
+  {
+   "condition": "E2-T4-R0300-M4",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [
+    {
+     "type": "random_link_outage",
+     "links": "all",
+     "mean_up": 1800,
+     "mean_down": 300
+    }
+   ],
+   "drain": 5400,
+   "prekeyed": true
+  },
+  {
+   "condition": "E2-T4-R0900-M3",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "noretry",
+   "faults": [
+    {
+     "type": "random_link_outage",
+     "links": "all",
+     "mean_up": 1800,
+     "mean_down": 900
+    }
+   ],
+   "drain": 5400,
+   "prekeyed": true
+  },
+  {
+   "condition": "E2-T4-R0900-M4",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "on",
+   "faults": [
+    {
+     "type": "random_link_outage",
+     "links": "all",
+     "mean_up": 1800,
+     "mean_down": 900
+    }
+   ],
+   "drain": 5400,
+   "prekeyed": true
+  }
+ ],
+ "compare": [
+  [
+   "E2-T1-D0000-M3",
+   "E2-T1-D0000-M4"
+  ],
+  [
+   "E2-T1-D0090-M3",
+   "E2-T1-D0090-M4"
+  ],
+  [
+   "E2-T1-D0360-M3",
+   "E2-T1-D0360-M4"
+  ],
+  [
+   "E2-T1-D0600-M3",
+   "E2-T1-D0600-M4"
+  ],
+  [
+   "E2-T1-D1800-M3",
+   "E2-T1-D1800-M4"
+  ],
+  [
+   "E2-T1-D3600-M3",
+   "E2-T1-D3600-M4"
+  ],
+  [
+   "E2-T2-D0000-M3",
+   "E2-T2-D0000-M4"
+  ],
+  [
+   "E2-T2-D0110-M3",
+   "E2-T2-D0110-M4"
+  ],
+  [
+   "E2-T2-D0450-M3",
+   "E2-T2-D0450-M4"
+  ],
+  [
+   "E2-T2-D0600-M3",
+   "E2-T2-D0600-M4"
+  ],
+  [
+   "E2-T2-D1800-M3",
+   "E2-T2-D1800-M4"
+  ],
+  [
+   "E2-T2-D3600-M3",
+   "E2-T2-D3600-M4"
+  ],
+  [
+   "E2-T4-R0000-M3",
+   "E2-T4-R0000-M4"
+  ],
+  [
+   "E2-T4-R0060-M3",
+   "E2-T4-R0060-M4"
+  ],
+  [
+   "E2-T4-R0300-M3",
+   "E2-T4-R0300-M4"
+  ],
+  [
+   "E2-T4-R0900-M3",
+   "E2-T4-R0900-M4"
+  ]
+ ],
+ "description": "H2: 送信箱の送り直し（M3 noretry / M4 on）とリンクの途絶の長さ",
+ "criteria": {
+  "H2": "途絶 D < T_r（T1 は 0・90 秒、T2 は 0・110 秒）では M3 と M4 の最終到達率の差の 95% 信頼区間が±0.02 に入る。D > T_r では M4 − M3 の信頼区間が 0 を含まず正、締切 τ < D の到達率は差がない（信頼区間が 0 を含む）、M4 の遅延の中央値は D とともに増える。重複（dup_app）は M4 ≥ M3",
+  "notes": "T4 はランダムな断続（つながる平均 1800 秒、切れる平均 60 / 300 / 900 秒）での頑健さの確認。T_r は experiment_plan.md §2.1 の校正前の値"
+ }
+}

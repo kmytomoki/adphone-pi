@@ -175,7 +175,8 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
                  retry_base: float = 300.0, retry_max: float = 3600.0,
                  hold_sec: float = 24 * 3600, drain: float | None = None,
                  prekeyed: bool | None = None, event_log_dir: str | None = None,
-                 condition: str | None = None) -> dict:
+                 condition: str | None = None, messages: int | None = None,
+                 mean_interval: float | None = None, relays=None) -> dict:
     """シナリオを 1 回実行して集計結果を返す。
 
     routers       : 直接届く相手が多い順に、この台数を ROUTER 役にする（役割を持つルーティングのみ）
@@ -195,6 +196,14 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
                     <event_log_dir>/<scenario>-<router>-s<seed>/<ノード>.jsonl に書く
     condition     : 条件の名前（例 "E1-T2-M2-stop"）。結果とログのヘッダに書き、分析（analysis/）で
                     試行をまとめるのに使う
+    messages / mean_interval : シナリオの件数・送信間隔の平均を上書きする（シナリオ自体は書き換えない）
+    relays        : 中継を許すノード（docs/research/experiment_plan.md の M1 / M1+）。指定したノードを
+                    ROUTER、ほかを CLIENT_MUTE にする（役割を持つルーティングのみ）。
+                    [2, 4]   : そのノード
+                    "k_min"  : 直接届く相手が多い順に k 台を ROUTER にしたとき、すべての 2 台のあいだに
+                               （ROUTER だけを中継に使い、届くホップ数の範囲で）道ができる最小の k
+                    "k_plus" : 中継の要（faults の "central" と同じ選び方）を除いても道が残る最小の k
+                    どちらも配置だけから決まり、乱数の並びは変わらない
     """
     if store_forward not in STORE_FORWARD:
         raise ValueError("store_forward は {} のいずれか（現在 {}）".format(
@@ -214,6 +223,19 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
         medium = Simulator.preview_medium(positions, params, sim_seed, mask, cmode)
         by_degree = sorted(positions, key=lambda a: -len(medium.neighbors(a)))
         rparams["roles"] = {a: "ROUTER" for a in by_degree[:routers]}
+    relay_set = None
+    if relays is not None:
+        if not _accepts(router_cls, "roles"):
+            raise ValueError("{} は役割を持たないので relays は使えません".format(router))
+        if isinstance(relays, str):
+            medium = Simulator.preview_medium(positions, params, sim_seed, mask, cmode)
+            relay_set = choose_relays(medium, relays, router_cls.reach_hops(rparams))
+        else:
+            relay_set = sorted(int(a) for a in relays)
+        rparams["role"] = "CLIENT_MUTE"
+        rparams["roles"] = {a: "ROUTER" for a in relay_set}
+    n_messages = scenario.messages if messages is None else messages
+    interval = scenario.mean_interval if mean_interval is None else mean_interval
 
     # Router のイベント（send_failed など）は集計に入れ、送信箱があればそこへも渡す。
     # Router は Simulator の中で作られるので、sim と harness はあとから holder に入れる
@@ -286,8 +308,8 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
 
     t = scenario.warmup
     send_times = []
-    for _ in range(scenario.messages):
-        t += rng.expovariate(1.0 / scenario.mean_interval)
+    for _ in range(n_messages):
+        t += rng.expovariate(1.0 / interval)
         send_times.append(t)
     end = send_times[-1] + (scenario.drain if drain is None else drain) if send_times else scenario.warmup
 
@@ -345,6 +367,9 @@ def run_scenario(scenario: Scenario, router: str = "flood_v1", seed: int = 1,
         "router_params": {k: (v.hex() if isinstance(v, bytes) else v) for k, v in rparams.items()
                           if k != "roles"},
         "routers": sorted(rparams.get("roles", {})),
+        "relays": relay_set,
+        "message_count": n_messages,      # "messages" は with_records のメッセージ単位の一覧
+        "mean_interval": interval,
         "router_stats": _router_stats(sim),
         "run_no": run_no,
         "cut_mode": cmode,
@@ -395,6 +420,63 @@ def _attach_explogs(sim: Simulator, base_dir: str, run_id: str, params: RadioPar
         node.explog.attach(node)
     # 再起動したノードは、新しい Router の情報を書いて stats の定期記録をやり直す
     sim.restart_hooks.append(lambda node: node.explog.attach(node))
+
+
+def _reach_all(medium: Medium, nodes: list[int], relays: set[int], max_hops: int) -> bool:
+    """nodes のどの 2 台のあいだにも、途中が relays だけで max_hops 以内の道があるか。"""
+    alive = set(nodes)
+    for a in nodes:
+        dist = {a: 0}
+        frontier = [a]
+        while frontier:
+            nxt = []
+            for x in frontier:
+                if x != a and x not in relays:
+                    continue            # 中継しないノードからは先へ進めない
+                if dist[x] >= max_hops:
+                    continue
+                for y in medium.neighbors(x):
+                    if y in alive and y not in dist:
+                        dist[y] = dist[x] + 1
+                        nxt.append(y)
+            frontier = nxt
+        if len(dist) < len(alive):
+            return False
+    return True
+
+
+def _central_of(medium: Medium, nodes: list[int]) -> int | None:
+    """_central_nodes(sim, 1) と同じ選び方（直接届く相手が多い順に、止めても残りがつながるノード）。"""
+    for a in sorted(nodes, key=lambda a: -len(medium.neighbors(a))):
+        rest = [b for b in nodes if b != a]
+        seen, stack = {rest[0]}, [rest[0]]
+        while stack:
+            x = stack.pop()
+            for y in medium.neighbors(x):
+                if y in rest and y not in seen:
+                    seen.add(y)
+                    stack.append(y)
+        if len(seen) == len(rest):
+            return a
+    return None
+
+
+def choose_relays(medium: Medium, policy: str, max_hops: int) -> list[int]:
+    """relays="k_min" / "k_plus" の中継集合（run_scenario の説明を参照）。"""
+    nodes = sorted(medium.positions)
+    by_degree = sorted(nodes, key=lambda a: -len(medium.neighbors(a)))
+    if policy == "k_min":
+        alive, removed = nodes, None
+    elif policy == "k_plus":
+        removed = _central_of(medium, nodes)
+        alive = [a for a in nodes if a != removed]
+    else:
+        raise ValueError("relays は ノードのリスト / 'k_min' / 'k_plus'（現在 {!r}）".format(policy))
+    for k in range(1, len(nodes) + 1):
+        chosen = by_degree[:k]
+        if _reach_all(medium, alive, set(chosen) - {removed}, max_hops):
+            return sorted(chosen)
+    return sorted(nodes)
 
 
 def _share_keys(sim: Simulator) -> None:
