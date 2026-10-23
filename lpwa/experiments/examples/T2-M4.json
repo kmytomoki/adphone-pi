@@ -1,0 +1,14 @@
+{
+  "run_id": "T2-M4-r01",
+  "run_no": 2,
+  "method": "M4",
+  "flows": [[1, 4]],
+  "peers": [1, 2, 3, 4],
+  "messages": 20,
+  "mean_interval": 30,
+  "payload_len": 30,
+  "schedule_seed": 1,
+  "warmup": 120,
+  "drain": 1800,
+  "outbox": {"retry_base": 300, "retry_max": 3600}
+}

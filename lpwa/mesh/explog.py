@@ -213,10 +213,19 @@ class ExpLog:
     def router_event(self, name: str, info: dict) -> None:
         self._write("router_event", name=name, info=info)
 
-    def submit(self, exp_id: tuple[int, int, int] | None, dest: int, key: MessageKey | None) -> None:
-        """実験用ノードがメッセージを出した（exp_id とメッシュの鍵の対応を残す）。"""
+    def submit(self, exp_id: tuple[int, int, int] | None, dest: int, key: MessageKey | None,
+               resend: bool = False) -> None:
+        """実験用ノードがメッセージを出した（exp_id とメッシュの鍵の対応を残す）。
+
+        resend=True は送信箱の送り直し（同じ exp_id が新しい msg_id で出た）。
+        """
         self._write("submit", exp_id=list(exp_id) if exp_id else None, dest=dest,
-                    key_src=key.src if key else None, key_msg_id=key.msg_id if key else None)
+                    key_src=key.src if key else None, key_msg_id=key.msg_id if key else None,
+                    resend=resend)
+
+    def note(self, event: str, **fields) -> None:
+        """実験用ノードなど、呼び出し側が決めるイベント（ready / schedule / skipped など）。"""
+        self._write(event, **fields)
 
     def outbox(self, op: str, row_id: int | None, **fields) -> None:
         self._write("outbox", op=op, row_id=row_id, **fields)
