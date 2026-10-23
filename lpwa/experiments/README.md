@@ -26,6 +26,7 @@
 | `hop_limit` | | 既定 3（M0 は 0） |
 | `outbox` | | M4 の `retry_base`（既定 300 秒）・`retry_max`（既定 3600 秒）・`hold_sec`（既定 24 時間） |
 | `topology` | | 論理的なリンク遮断（§1.1）。省略すると遮断しない |
+| `condition` | | 条件の名前（例 `"E1-T2-M2-stop"`）。分析（`python3 -m analysis.report`）で試行をまとめるのに使う。同じ条件を繰り返すときは `run_id` だけ変える |
 
 例: [examples/T1-M2.json](examples/T1-M2.json)、[examples/T2-M4.json](examples/T2-M4.json)（屋外で距離を取る場合）、
 [examples/T1-M2-desk.json](examples/T1-M2-desk.json)、[examples/T2-M4-desk-outage.json](examples/T2-M4-desk-outage.json)（机上で遮断表を使う場合）
@@ -79,10 +80,17 @@
    ```
 
    最後の送信 + `drain` で自動で終わる。`Ctrl+C` / `SIGTERM` で止めた場合も `run_end` を書いて終わる
-5. 全台の `~/explog/<run_id>/` を 1 か所に集めて集計する（暫定。P1-4 で置き換える）
+5. 全台の `~/explog/<run_id>/` を 1 か所に集めて確かめる（1 試行分をその場で見る）
 
    ```bash
    python3 tools/exp_summary.py ~/collected/T1-M2-r01
+   ```
+
+   複数の試行・条件をまとめて比べる（信頼区間・図）ときは、PC で `analysis` を使う。設定に `"condition"`
+   （例 `"E1-T2-M2-stop"`）を書いておくと、その名前で試行がまとまる
+
+   ```bash
+   python3 -m analysis.report ~/collected/ --out ~/results/E1 --compare E1-T2-M1-stop:E1-T2-M2-stop --figures
    ```
 
 6. 実験が終わったらブリッジを戻す: `sudo systemctl start adphone-bridge`

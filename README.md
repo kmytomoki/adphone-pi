@@ -203,6 +203,16 @@ systemd のブリッジで使うときは、`systemctl edit adphone-bridge` で 
 実験 ID 入りのメッセージを送ってログを書く（BLE なし）。ブリッジと同じシリアルを使うので、
 ブリッジが動いていると起動しない。手順は [lpwa/experiments/README.md](lpwa/experiments/README.md)。
 
+### 分析（研究用・PC で）
+
+`lpwa/analysis/` は、実機の実験用ノードのログとシミュレータの出力（`--event-log` / `--messages-out`）を同じ形で読み、
+条件（`condition`）ごとの到達率・遅延・重複・送信の負荷と、試行を単位にした 95% 信頼区間、条件の比較、図を出す。
+
+```bash
+cd lpwa
+python3 -m analysis.report results/E2/*.jsonl --out results/E2/report --compare E2-M3:E2-M4 --figures
+```
+
 ### BLE がつながらないとき
 
 ```bash

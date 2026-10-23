@@ -263,7 +263,17 @@ python3 -m sim --router routed_v2 --scenario diamond4 --seeds 50 --faults iso4.j
 
 ### 7.1 ツール
 
-Python 3.11、pandas、numpy、scipy、matplotlib（P1-4 で `lpwa/analysis/` に置く）。乱数を使う処理（ブートストラップ）は乱数種を固定する。
+**実装: `lpwa/analysis/`（P1-4, 2026-10-23）。** 読み込み・指標・統計は Python 3.11 の標準ライブラリだけ（Pi の上でもテストが通る）。図だけ matplotlib を使う。乱数を使う処理（ブートストラップ・並べ替え検定）は乱数の種を固定し、`manifest.json` に残す。
+
+| ファイル | 内容 |
+|---|---|
+| `load.py` | 実機の実験用ノードのログ・シミュレータの `--event-log`・`--messages-out` を同じ形（試行とメッセージ）に読む |
+| `metrics.py` | §6 の指標。シミュレータの集計（`sim/metrics.py`）と同じ名前の指標は同じ定義で、テストで一致を確かめている |
+| `stats.py` | クラスタ・ブートストラップ、差・比の信頼区間、同等性の判定（`equivalent` / `different` / `inconclusive`）、並べ替え検定、Holm 法、Wilson、必要な試行数 |
+| `report.py` | `python3 -m analysis.report <入力...> --out <出力先> [--compare A:B] [--margin 0.03] [--figures]`。出力は `runs.csv`・`messages.csv`・`summary.csv`・`summary.md`・`compare.csv`・`manifest.json`・`figures/*.png` |
+| `figures.py` | §7.4 の図。条件の色は名前の順に固定（どの図でも同じ）、線は色に加えて印・線の種類でも区別、1 系列は 1 色、縦軸は 1 本 |
+
+試行は `condition`（実験の設定の `condition`、シミュレータの `--condition`）でまとめる。到達率など比率の指標は、条件の中のメッセージをプールした比率に、試行を単位にした信頼区間を付ける。試行が 10 未満の条件には「試行が少ない」と表示する。
 
 ### 7.2 統計の扱い
 
@@ -278,7 +288,7 @@ Python 3.11、pandas、numpy、scipy、matplotlib（P1-4 で `lpwa/analysis/` �
 
 1. 予備実験（各セル 3 試行）で、試行ごとの PDR のばらつき（試行内の相関 ρ）を見積もる
 2. 検出したい差を決める（初期案: 到達率で 10 ポイント、例 85% と 95%）
-3. 必要なメッセージ数 n = (z_{0.975} + z_{0.8})² · (p₁q₁ + p₂q₂) / Δ² ≈ 7.84 × (0.1275 + 0.0475) / 0.01 ≈ **138 件/セル**（独立と仮定した場合）
+3. 必要なメッセージ数 n = (z_{0.975} + z_{0.8})² · (p₁q₁ + p₂q₂) / Δ² ≈ 7.85 × (0.1275 + 0.0475) / 0.01 ≈ **137 件/セル**（独立と仮定した場合。`analysis/stats.sample_size` で 137.4）
 4. 試行内の相関による補正 DEFF = 1 + (m − 1)ρ（m = 1 試行のメッセージ数）。m = 20、ρ = 0.05 なら DEFF ≈ 1.95 → 約 270 件 = **約 14 試行/セル**
 5. 実機の時間（§3.1）と照らして回数を決め、**決めた回数と理由を本番の前に記録する**（結果を見てから回数を増やさない）
 
@@ -322,22 +332,25 @@ Python 3.11、pandas、numpy、scipy、matplotlib（P1-4 で `lpwa/analysis/` �
 - シミュレーションは `python -m sim ... --json` の出力と、その実行コマンドを保存
 - 分析スクリプトは生ログから図表まで 1 コマンドで作れるようにする（`make figures` 等）
 
-### 10.1 再現手順（実装後に確定する。現時点の予定）
+### 10.1 再現手順（シミュレーションと分析は実装済み。実機の自動化は P1-2）
 
 ```bash
-# シミュレーション（P0-1 で実装済み。M4 は P0-2 の後）
 cd Raspberry/lpwa
-python3 -m sim --router routed_v2 --scenario diamond4 --seeds 50 \
-    --faults experiments/E2/faults_D600.json --messages-out results/E2/M3_D600.jsonl --json results/E2/M3_D600.json
-python3 -m sim --router managed_v2 --scenario ladder6 --seeds 50 \
-    --default-role CLIENT_MUTE --role 2=ROUTER --role 4=ROUTER --faults experiments/E1/stop_R1.json   # M1
-# 条件の組み合わせを回すスクリプト（experiments/）と分析（analysis/）は P1-4・P1-5
-python3 -m analysis.report results/E2/ --figures figs/E2/
+# シミュレーション: 条件ごとに --condition を付けて --messages-out に出す（E2 の例: 途絶 600 秒）
+python3 -m sim --router routed_v2 --scenario diamond4 --seeds 50 --faults experiments/E2/faults_D600.json \
+    --store-forward noretry --drain 3600 --condition E2-T2-D600-M3 --messages-out results/E2/M3_D600.jsonl
+python3 -m sim --router routed_v2 --scenario diamond4 --seeds 50 --faults experiments/E2/faults_D600.json \
+    --store-forward on --drain 3600 --condition E2-T2-D600-M4 --messages-out results/E2/M4_D600.jsonl
+# 分析: 条件ごとの値と信頼区間、M3 と M4 の差、図
+python3 -m analysis.report results/E2/*.jsonl --out results/E2/report \
+    --compare E2-T2-D600-M3:E2-T2-D600-M4 --figures
 
-# 実機（P0-3, P0-4, P1-1, P1-2 の後）
-python3 tools/exp_orchestrator.py --config experiments/E1/config.json --hosts hosts.txt
-python3 -m analysis.report logs/E1/ --figures figs/E1/
+# 実機: 試行ごとのフォルダ（<run_id>/<addr>.jsonl）を集めた親フォルダを渡す
+python3 -m analysis.report ~/collected/E1/ --out results/E1/report --compare E1-T3-M1+-stop:E1-T3-M2-stop \
+    --margin 0.03 --figures
 ```
+
+条件の組み合わせを回すスクリプト（`experiments/E*/`）は P1-5、実機の試行の自動化は P1-2。
 
 ---
 
