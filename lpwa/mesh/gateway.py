@@ -7,6 +7,7 @@ mesh/gateway.py  ―  スマホ（BLE）とメッシュのあいだの処理（P
 - スマホは接続直後に HELLO（client_id と最後に受け取った連番）を送る。Pi は INFO・取りこぼした
   メッセージ・そのスマホが送ったメッセージの最新の配送状態を返す
 - 届かなかったメッセージは送信箱に残し、間隔を延ばしながら保持期間まで送り直す（蓄積転送）
+- 距離テスト（RANGE_PING / RANGE_POS）は range_tester（mesh/rangetest.py）に渡す
 
 すべてメッシュのスレッド（RealtimeNode のループ）で動かす。BLE のコールバックからは
 RealtimeNode.post() で渡すこと。スマホへの通知は notify(チャンク) を呼ぶだけで、
@@ -38,13 +39,17 @@ class MeshGateway:
     def __init__(self, ctx: NodeContext, router, store: Store, notify: Callable[[bytes], None],
                  info: dict | None = None, default_dest: int = B.BROADCAST,
                  retry_base: float = 300.0, retry_max: float = 3600.0, history_limit: int = 50,
-                 wall: Callable[[], float] = time.time):
+                 wall: Callable[[], float] = time.time, range_tester=None):
         self.ctx = ctx
         self.wall = wall
         self.router = router
         self.store = store
         self.notify = notify
         self.info = dict(info or {})
+        self.range_tester = range_tester
+        if range_tester is not None:
+            self.info["range"] = 1
+            range_tester.attach(ctx, self._send)
         self.default_dest = default_dest
         self.retry_base = retry_base
         self.retry_max = retry_max
@@ -86,6 +91,8 @@ class MeshGateway:
             self._on_hello(stream, frame)
         elif frame.kind == B.KIND_NODES_REQ:
             self._send_nodes()
+        elif frame.kind in (B.KIND_RANGE_PING, B.KIND_RANGE_POS) and self.range_tester is not None:
+            self.range_tester.on_ble(frame)
 
     def _on_hello(self, stream: int, frame: B.Frame) -> None:
         try:

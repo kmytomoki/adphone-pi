@@ -27,6 +27,11 @@ kind:
   INFO      Pi→スマホ: HELLO への返事（from = Pi のノードアドレス, payload = JSON）
   NODES_REQ スマホ→Pi: ノード一覧を求める
   NODES     Pi→スマホ: ノード一覧（payload = JSON の配列）
+  RANGE_PING   スマホ→Pi: 距離テストの ping を送らせる（msg_id = seq, to = 相手の Pi,
+               payload = sid 1B + 緯度 i4 + 経度 i4 + 精度 u2。mesh/rangetest.py）
+  RANGE_RESULT Pi→スマホ: ping の結果（msg_id = seq, payload = JSON）
+  RANGE_HEARD  Pi→スマホ: 自分あての ping が届いた（msg_id = seq, payload = JSON）
+  RANGE_POS    スマホ→Pi: 自分の座標（PONG に入れる。payload = 緯度 i4 + 経度 i4 + 精度 u2）
 """
 from __future__ import annotations
 
@@ -47,7 +52,12 @@ KIND_HELLO = 0x03
 KIND_INFO = 0x04
 KIND_NODES_REQ = 0x05
 KIND_NODES = 0x06
-KINDS = (KIND_MSG, KIND_STATUS, KIND_HELLO, KIND_INFO, KIND_NODES_REQ, KIND_NODES)
+KIND_RANGE_PING = 0x07
+KIND_RANGE_RESULT = 0x08
+KIND_RANGE_HEARD = 0x09
+KIND_RANGE_POS = 0x0A
+KINDS = (KIND_MSG, KIND_STATUS, KIND_HELLO, KIND_INFO, KIND_NODES_REQ, KIND_NODES,
+         KIND_RANGE_PING, KIND_RANGE_RESULT, KIND_RANGE_HEARD, KIND_RANGE_POS)
 
 # 配送状態（STATUS）
 ST_QUEUED = 1       # Pi が受け付けた（宛先の鍵を待っている場合もここ）
