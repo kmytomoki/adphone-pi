@@ -11,9 +11,14 @@ pi2_receiver.py と同じ受信ロジックを使用
     GND  -> Pin 6  (GND)
     TXD  -> Pin 10 (RXD / GPIO15)  ※クロス接続
     RXD  -> Pin 8  (TXD / GPIO14)  ※クロス接続
-    M0   -> GND に直結 (Low固定)
-    M1   -> GND に直結 (Low固定)
+    M0   -> Pin 29 (GPIO5)
+    M1   -> Pin 31 (GPIO6)
     AUX  -> 未接続でも動作可
+
+    M0/M1 で E220 の動作モードが決まる（0/0 = 通常、1/1 = 設定）。GPIO6 は起動直後に
+    内部のプルアップで High になり、そのままだと E220 が WOR 受信モード（M0=0, M1=1）になって
+    普通の電波を送受信しない。/boot/firmware/config.txt の `gpio=5,6=op,dl` で起動時から Low にする
+    （lpwa.sh も起動前に pinctrl で Low にする。docs/setup_raspberry_pi.md）
 
 E220 層のアドレッシング:
     Fixed Mode のヘッダには常に 0xFFFF（ブロードキャスト）を入れて送信する。

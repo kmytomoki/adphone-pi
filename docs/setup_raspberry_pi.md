@@ -85,7 +85,8 @@ sudo rfkill unblock bluetooth && sudo reboot
 
 - 1 行目: シリアル経由のログインシェルは無効、シリアルポートのハードウェアは有効
 - 2 行目: 起動のごく初期にファームウェアが GPIO5/6 を Low の出力にする（E220 を通常モードにする）。
-  自動起動のブリッジ・手動の `mesh_node.py` のどちらでも E220 が最初から通常モードになる
+  `lpwa.sh`（bridge・mesh・自動起動のサービス）も起動前に `pinctrl` で Low にするが、
+  手動で `mesh_node.py` などを動かすときのためにも入れておく
 
 `do_serial_cons: not found` と出る場合は raspi-config が古い。メニューで設定する:
 `sudo raspi-config` →「Interface Options」→「Serial Port」→ ログインシェル「いいえ」→ ハードウェア「はい」。
@@ -307,6 +308,7 @@ sudo stty -F /dev/ttyS0 9600 raw -echo && sudo timeout 60 cat /dev/ttyS0 | od -A
 | `group_key_hex が未設定` の警告 | setting.ini に鍵がない | 手順 5。全台同じ値 |
 | ログに `0x000N が登録済みと違う鍵で名乗っています` | ノード N の OS を入れ直した・state/ を消した（鍵が作り直された） | ノード N を入れ替えたのが正しければ、ほかの各ノードで `cd ~/adren/lpwa && sudo ../ble_final_version/.venv/bin/python -m mesh.nodedb config_code/state/nodedb.json forget N` → `./lpwa.sh service restart`（state/ はサービスが root で作るので sudo が要る） |
 | 2 台ともまったく受信しない（`[LoRa Recv]` も `[DROP-FRAME]` も出ない） | E220 が通常モードでない（GPIO6 がプルアップで High） | `pinctrl get 5,6` を確認。`pinctrl set 5 op dl && pinctrl set 6 op dl`、恒久的には手順 2 の `gpio=5,6=op,dl` |
+| `E220 を通常モードにできませんでした` の警告 | `pinctrl` がない古い OS で、wiringpi もない | 手順 1 から新しい OS を入れる。または手順 2 の `gpio=5,6=op,dl` を入れる |
 | `config_cui.py --list` が `not enough values to unpack` | E220 が設定モードでない、または TXD/RXD の配線 | 11 章の手順で M0/M1 を High にしてから読む。それでも空なら配線（クロス接続）・電源 |
 
 ---
@@ -338,13 +340,14 @@ pinctrl set 5 op dh && pinctrl set 6 op dh && cd ~/adren/lpwa/config_code && sud
 pinctrl set 5 op dl && pinctrl set 6 op dl
 ```
 
-setting.ini の値を書き込むとき（新しい E220 を使うとき、または読み出した設定がほかのノードと違うとき）は、
-上の読み出しの `--list` を `--apply` に替える（setting.ini の `own_address` が E220 のアドレスにもなる）。
-`--apply` の後にもう一度 `--list` で確かめ、最後に必ず `pinctrl set 5 op dl && pinctrl set 6 op dl` で通常モードに戻す。
+setting.ini の値を書き込むとき（新しい E220 を使うとき、または読み出した設定がほかのノードと違うとき）:
 
-`./lpwa.sh config` も同じことをするが、設定モードへの切り替えに `wiringpi`（新しい OS には入っていない）を使うので、
-今は上の手作業のほうを使う。`lpwa.sh` の起動時の `mode0.py スキップ (wiringpi 未インストール…)` という警告も同じ理由で、
-手順 2 の `gpio=5,6=op,dl` を入れていれば問題ない。
+```bash
+cd ~/adren/lpwa && ./lpwa.sh service stop && ./lpwa.sh config
+```
+
+設定モードへの切り替え・`config_cui.py --apply`・書き込んだ設定の表示・通常モードへの復帰をまとめて行う
+（setting.ini の `own_address` が E220 のアドレスにもなる）。終わったら `./lpwa.sh service start`。
 
 ---
 
