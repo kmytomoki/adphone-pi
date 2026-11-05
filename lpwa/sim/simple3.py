@@ -213,6 +213,7 @@ def figures(cond: dict, trials: list[dict], rows: list[dict], out: str, note: st
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from analysis.figures import SERIES, TEXT_2, _setup
+    from matplotlib.ticker import FuncFormatter
 
     _setup()
     color = {"sequential": SERIES[0], "random": SERIES[1], "proposed": SERIES[2]}
@@ -241,13 +242,14 @@ def figures(cond: dict, trials: list[dict], rows: list[dict], out: str, note: st
                             yerr=[[r["received"] - r["received_lo"]], [r["received_hi"] - r["received"]]],
                             xerr=[[max(0, x - r["completion_lo"])], [max(0, r["completion_hi"] - x)]],
                             color=TEXT_2, linewidth=1, capsize=2.5, zorder=3)
-        for i, r in enumerate(sorted(here, key=lambda r: r["completion"])):
-            ax.text(0.03, 0.27 - i * 0.085, "{}: {:.1f} 個、{:,.0f} 秒".format(r["label"], r["received"], r["completion"]),
-                    transform=ax.transAxes, fontsize=8.5, color="black",
-                    bbox=dict(facecolor="#fcfcfb", edgecolor="none", pad=1.5, alpha=0.9), zorder=4)
+        # 値は棒に重ねず、軸の下に並べる
+        for i, r in enumerate(here):
+            ax.text(0.0, -0.21 - i * 0.065, "{}: {:.1f} 個、{:,.0f} 秒".format(r["label"], r["received"], r["completion"]),
+                    transform=ax.transAxes, fontsize=9, color="black", va="top")
         ax.axhline(total, color=TEXT_2, linewidth=0.8, linestyle=":", zorder=1)
         ax.set_xscale("log")
         ax.set_xlim(xmin, xmax)
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: "{:,.0f}".format(v)))
         ax.set_ylim(0, total * 1.1)
         ax.set_title("W = {:,} 秒（1 台あたり平均 {:g} 秒に 1 個）".format(w, w / cond["packets_per_sender"]), fontsize=10)
         ax.set_xlabel("全パケットの到達時間 [秒]（対数目盛）")
@@ -256,7 +258,7 @@ def figures(cond: dict, trials: list[dict], rows: list[dict], out: str, note: st
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="upper center", ncol=3, frameon=False, bbox_to_anchor=(0.5, 1.05))
     if note:
-        fig.text(0.5, -0.03, note, ha="center", fontsize=8.5, color=TEXT_2)
+        fig.text(0.5, -0.24, note, ha="center", fontsize=8.5, color=TEXT_2)
     path = os.path.join(out, "simple3_main.png")
     fig.savefig(path, bbox_inches="tight")
     plt.close(fig)
@@ -273,6 +275,7 @@ def figures(cond: dict, trials: list[dict], rows: list[dict], out: str, note: st
                     label=cond["patterns"][pattern]["label"])
         ax.axhline(total, color=TEXT_2, linewidth=0.8, linestyle=":")
         ax.set_xscale("log")
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: "{:,.0f}".format(v)))
         ax.set_ylim(0, total * 1.1)
         ax.set_title("W = {:,} 秒".format(w), fontsize=10)
         ax.set_xlabel("最初の送信からの時間 [秒]（対数目盛）")
@@ -301,14 +304,22 @@ def main() -> None:
     ap.add_argument("--out", default=os.path.join("results", "simple3"))
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--check", action="store_true", help="ばらつきありの参考条件（radio_check）で回す")
+    ap.add_argument("--replot", action="store_true", help="実行せず、保存した trials.jsonl から集計と図を作り直す")
     args = ap.parse_args()
     cond = load_conditions(args.conditions)
     radio = cond["radio_check"] if args.check else None
     out = os.path.join(args.out, "radio_check") if args.check else args.out
-    trials = run_all(cond, radio, args.jobs)
-    rows = summarize(cond, trials)
     note = "校正前の無線モデルによるシミュレーション。棒は{}回の平均、誤差棒は 95% 信頼区間。棒が重なるときは少しずらして描き、値は文字で示す".format(cond["seeds"])
-    for path in write_outputs(cond, trials, rows, out, note):
+    if args.replot:
+        with open(os.path.join(out, "trials.jsonl"), encoding="utf-8") as f:
+            trials = [json.loads(line) for line in f]
+        rows = summarize(cond, trials)
+        paths = figures(cond, trials, rows, out, note)
+    else:
+        trials = run_all(cond, radio, args.jobs)
+        rows = summarize(cond, trials)
+        paths = write_outputs(cond, trials, rows, out, note)
+    for path in paths:
         print(path)
     _print_table(rows)
 
