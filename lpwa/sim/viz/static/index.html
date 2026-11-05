@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LoRa メッシュ可視化</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>LoRa メッシュ可視化</h1>
+  <label>構成 <select id="preset"></select></label>
+  <label>方式 <select id="method"></select></label>
+  <label>乱数 <input id="seed" type="number" min="0" step="1" value="1"></label>
+  <details class="settings">
+    <summary>無線の設定</summary>
+    <form id="settings">
+      <label>拡散率 SF <select name="sf"><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option><option>12</option></select></label>
+      <label>送信出力 dBm <input name="tx_power_dbm" type="number" step="1"></label>
+      <label>減衰指数 <input name="path_loss_exponent" type="number" step="0.1"></label>
+      <label>シャドウイング dB <input name="shadowing_sigma_db" type="number" step="0.5" min="0"></label>
+      <label>フェージング dB <input name="fading_sigma_db" type="number" step="0.5" min="0"></label>
+      <label>その他の損失率 <input name="packet_error_rate" type="number" step="0.01" min="0" max="1"></label>
+      <label>最大ホップ <input name="hop_limit" type="number" step="1" min="0" max="7"></label>
+      <label>送り直しの初期間隔 秒 <input name="retry_base" type="number" step="10" min="1"></label>
+      <button type="submit">この設定で最初から</button>
+    </form>
+  </details>
+  <span class="spacer"></span>
+  <button id="save" type="button">構成を保存</button>
+  <label class="file-button">構成を読み込む <input id="load" type="file" accept="application/json"></label>
+</header>
+
+<nav class="tools" aria-label="道具">
+  <button data-tool="select" data-icon="pointer" title="選択と移動（1）">選択</button>
+  <button data-tool="send" data-icon="send" title="メッセージを送る（2）">送信</button>
+  <button data-tool="power" data-icon="power" title="ノードを止める・動かす（3）">停止</button>
+  <button data-tool="cut" data-icon="unlink" title="リンクを切る・戻す（4）">切断</button>
+  <button data-tool="add" data-icon="plus" title="ノードを置く（5）">追加</button>
+  <button data-tool="wire" data-icon="link" title="リンクを手で配線する（6）">配線</button>
+  <button data-tool="remove" data-icon="trash" title="ノードを消す（7）">削除</button>
+  <hr>
+  <button id="fit" data-icon="fit" type="button" title="全体を表示">全体</button>
+</nav>
+
+<main class="map" id="map-wrap">
+  <div class="prompt" id="prompt" role="status"></div>
+  <svg id="map" aria-label="ノードの配置とパケットの動き"></svg>
+  <div class="legend">
+    <span><i style="background:var(--op)"></i>データ</span>
+    <span><i style="background:var(--ack)"></i>ACK</span>
+    <span><i style="background:var(--notice)"></i>再送</span>
+    <span><i style="background:var(--muted)"></i>広告</span>
+    <span><i class="ok"></i>受信</span>
+    <span><i class="ng"></i>失敗</span>
+  </div>
+  <p class="caveat">無線モデルは校正前の代表値です。到達率の絶対値は実機の予測ではありません。</p>
+</main>
+
+<aside class="side">
+  <section class="events">
+    <div class="side-head">
+      <h2>イベント</h2>
+      <label><input id="show-announce" type="checkbox"> 広告・重複も表示</label>
+      <label><input id="show-decision" type="checkbox" checked> 判断も表示</label>
+    </div>
+    <ol id="events" tabindex="0" aria-label="イベントの一覧"></ol>
+  </section>
+  <section class="detail">
+    <div id="detail-controls"></div>
+    <div id="detail-body"></div>
+  </section>
+</aside>
+
+<footer class="bottom">
+  <div class="transport">
+    <button id="back" data-icon="back" type="button" title="前のイベント（←）" aria-label="前のイベント"></button>
+    <button id="play" data-icon="play" class="primary" type="button" title="再生・一時停止（スペース）" aria-label="再生"></button>
+    <button id="next" data-icon="next" type="button" title="次のイベント（→）" aria-label="次のイベント"></button>
+    <label>速さ <select id="speed">
+      <option value="0.25">×0.25</option><option value="1">×1</option><option value="10" selected>×10</option>
+      <option value="100">×100</option><option value="1000">×1000</option></select></label>
+    <label><input id="skip" type="checkbox"> 待ち時間を飛ばす</label>
+    <span class="clock"><strong id="clock">0.00 秒</strong> <span id="clock-note"></span></span>
+    <button id="to-head" type="button" hidden>最新へ</button>
+    <input id="timeline" type="range" min="0" max="1" step="0.01" value="0" aria-label="時刻">
+    <button id="restart" type="button">最初から</button>
+  </div>
+  <div class="stats" id="stats"></div>
+  <div class="traffic">
+    <label><input id="traffic-on" type="checkbox"> 自動で送り続ける</label>
+    <label>平均間隔 <select id="traffic-interval">
+      <option value="5">5 秒</option><option value="10">10 秒</option><option value="30" selected>30 秒</option>
+      <option value="60">60 秒</option><option value="300">5 分</option></select></label>
+    <span id="flow-note"></span>
+  </div>
+  <div class="messages-wrap">
+    <table class="messages">
+      <thead><tr><th>送った時刻</th><th>送信元</th><th>宛先</th><th>状態</th><th class="num">遅延</th><th class="num">送信数</th><th class="num">占有時間</th><th class="num">送り直し</th></tr></thead>
+      <tbody id="messages"></tbody>
+    </table>
+    <p class="empty" id="messages-empty">送ったメッセージはまだありません。左の「送信」を選び、送信元と宛先を順に押すと送れます。</p>
+  </div>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>
