@@ -1,0 +1,25 @@
+{
+  "name": "simple3",
+  "description": "指導教員の指定による単純なシミュレーション。送信 A・B と受信 C を 1 km の正三角形に置き、各 100 パケットを 3 パターンで送る",
+  "nodes": {"A": 1, "B": 2, "C": 3},
+  "side_m": 1000.0,
+  "packets_per_sender": 100,
+  "patterns": {
+    "sequential": {"label": "順番に送る", "method": "M0"},
+    "random": {"label": "ランダムに送る", "method": "M0"},
+    "proposed": {"label": "今回の方式 (M4)", "method": "M4"}
+  },
+  "windows_sec": [67, 500, 3000],
+  "seeds": 50,
+  "packet_len_bytes": 72,
+  "guard_sec": 0.02,
+  "cap_sec": 86400,
+  "drain_sec": 5,
+  "retry_base_sec": 300,
+  "retry_max_sec": 3600,
+  "airtime_budget_sec_per_hour": 360,
+  "resamples": 10000,
+  "radio": {"shadowing_sigma_db": 0.0, "fading_sigma_db": 0.0, "packet_error_rate": 0.0},
+  "radio_check": {"shadowing_sigma_db": 0.0, "fading_sigma_db": 2.0, "packet_error_rate": 0.01},
+  "notes": "無線モデルは校正前の代表値。radio が本番、radio_check はばらつきの影響を確かめる参考の条件"
+}

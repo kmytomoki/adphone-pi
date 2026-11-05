@@ -26,6 +26,7 @@ from .trace import TraceLog, TracingSimulator
 
 # 方式の名前は docs/research/experiment_plan.md §1.1 に合わせる
 METHODS = {
+    "M0": {"router": "managed_v2", "store_forward": "off", "hop_limit": 0, "label": "M0 直接通信（中継・ACK なし）"},
     "v1": {"router": "flood_v1", "store_forward": "off", "label": "v1 旧フラッディング"},
     "M1": {"router": "managed_v2", "store_forward": "off", "relays": "k_min", "label": "M1 固定中継"},
     "M1+": {"router": "managed_v2", "store_forward": "off", "relays": "k_plus", "label": "M1+ 冗長度2の中継"},
@@ -96,8 +97,11 @@ class LiveSession:
         router_name = m["router"]
         router_cls = ROUTERS[router_name]
         self.router_name = router_name
-        self.rparams = router_params(router_name, sf=self.params.sf)
-        if router_name != "flood_v1":
+        self.announce_sec = cfg.get("announce_sec")     # None なら既定の間隔、0 なら ANNOUNCE を送らない
+        self.rparams = router_params(router_name, sf=self.params.sf, announce_sec=self.announce_sec)
+        if "hop_limit" in m:
+            self.rparams["hop_limit"] = m["hop_limit"]  # 方式で決まっている
+        elif router_name != "flood_v1":
             self.rparams["hop_limit"] = int(cfg.get("hop_limit", self.rparams["hop_limit"]))
         else:
             self.rparams["ttl"] = int(cfg.get("hop_limit", self.rparams["ttl"]))
@@ -350,7 +354,7 @@ class LiveSession:
             "roles": {str(a): r for a, r in self.rparams.get("roles", {}).items()},
             "prekeyed": self.prekeyed, "retry_base": self.retry_base, "retry_max": self.retry_max,
             "hop_limit": self.rparams.get("hop_limit", self.rparams.get("ttl")),
-            "cut_mode": medium.cut_mode,
+            "cut_mode": medium.cut_mode, "announce_sec": self.announce_sec,
         }
 
     def snapshot(self) -> dict:

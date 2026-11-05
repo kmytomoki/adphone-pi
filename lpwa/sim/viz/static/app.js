@@ -897,6 +897,7 @@ function wire() {
   };
   $("method").onchange = (e) => {
     const cfg = currentConfig();
+    if (cfg.method === "M0") delete cfg.hop_limit;      // M0 の 0 を次の方式へ持ち越さない
     cfg.method = e.target.value;
     cfg.roles = {};
     newSession(cfg, true).catch(fail);
