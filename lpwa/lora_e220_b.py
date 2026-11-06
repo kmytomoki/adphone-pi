@@ -327,6 +327,12 @@ def lora_recv(timeout_sec: float = RECV_TIMEOUT):
         return None
 
 
+def flush_rx() -> None:
+    """受信途中のデータを捨てる（E220 を設定モードから戻したとき用）。"""
+    _rx_buf.clear()
+    _rx_ready.clear()
+
+
 def _pop_ready() -> bytes:
     global LAST_RSSI
     payload, LAST_RSSI = _rx_ready.popleft()

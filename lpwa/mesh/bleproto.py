@@ -32,6 +32,8 @@ kind:
   RANGE_RESULT Pi→スマホ: ping の結果（msg_id = seq, payload = JSON）
   RANGE_HEARD  Pi→スマホ: 自分あての ping が届いた（msg_id = seq, payload = JSON）
   RANGE_POS    スマホ→Pi: 自分の座標（PONG に入れる。payload = 緯度 i4 + 経度 i4 + 精度 u2）
+  RANGE_CONFIG スマホ→Pi: SF・帯域幅の変更（to = 相手の Pi、自分なら自分だけ。payload = sf 1B + bw_khz 2B。sf=0 は読むだけ）
+  RANGE_CONFIG_STATE Pi→スマホ: 切り替えの進み具合（payload = JSON）
 """
 from __future__ import annotations
 
@@ -56,8 +58,11 @@ KIND_RANGE_PING = 0x07
 KIND_RANGE_RESULT = 0x08
 KIND_RANGE_HEARD = 0x09
 KIND_RANGE_POS = 0x0A
+KIND_RANGE_CONFIG = 0x0B
+KIND_RANGE_CONFIG_STATE = 0x0C
 KINDS = (KIND_MSG, KIND_STATUS, KIND_HELLO, KIND_INFO, KIND_NODES_REQ, KIND_NODES,
-         KIND_RANGE_PING, KIND_RANGE_RESULT, KIND_RANGE_HEARD, KIND_RANGE_POS)
+         KIND_RANGE_PING, KIND_RANGE_RESULT, KIND_RANGE_HEARD, KIND_RANGE_POS,
+         KIND_RANGE_CONFIG, KIND_RANGE_CONFIG_STATE)
 
 # 配送状態（STATUS）
 ST_QUEUED = 1       # Pi が受け付けた（宛先の鍵を待っている場合もここ）

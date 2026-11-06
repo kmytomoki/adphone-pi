@@ -21,6 +21,7 @@ from mesh.gateway import MeshGateway, hello_payload  # noqa: E402
 from mesh.store import Store  # noqa: E402
 
 MOBILE, FIXED = 1, 2
+BROADCAST_ADDR = 0xFFFF
 
 
 class _Clock:
@@ -213,7 +214,8 @@ class PingPongTest(unittest.TestCase):
         self.m.clock.advance(R.MIN_INTERVAL / 2)
         self.m.tester.ping(2, 5, FIXED, None)
         self.assertEqual(len(self.m.radio.sent), 1)
-        self.assertIn({"sid": 5, "seq": 2, "ok": False, "reason": "busy"}, self.m.bodies(B.KIND_RANGE_RESULT))
+        self.assertIn({"sid": 5, "seq": 2, "sf": 7, "bw": 125, "ok": False, "reason": "busy"},
+                      self.m.bodies(B.KIND_RANGE_RESULT))
 
     def test_airtime_budget_is_enforced(self):
         tester = self.m.tester
@@ -232,6 +234,180 @@ class PingPongTest(unittest.TestCase):
         self.f.radio.send(b"\x02\x02mesh")
         self.m.pump()
         self.assertEqual(self.m.passed, [b"\x02\x02mesh"])
+
+
+class _Config:
+    """E220Config の代わり。write_ok=False で書き込みに失敗する。"""
+
+    def __init__(self, air=(7, 125), write_ok=True):
+        self.air = air
+        self.write_ok = write_ok
+        self.writes: list[tuple[int, int]] = []
+
+    def read_air(self):
+        return self.air if self.write_ok else None
+
+    def write_air(self, sf, bw_khz):
+        if not self.write_ok:
+            return False
+        self.air = (sf, bw_khz)
+        self.writes.append((sf, bw_khz))
+        return True
+
+
+class SwitchTest(unittest.TestCase):
+    """SF・帯域幅の切り替え。SF と帯域幅がそろっていないパケットは届かない。"""
+
+    def setUp(self):
+        self.m, self.f = _Pi(MOBILE), _Pi(FIXED)
+        self.m.radio.peer, self.f.radio.peer = self.f.radio, self.m.radio
+        self.m.tester.config = _Config()
+        self.f.tester.config = _Config()
+        self.lost_acks = 0
+        for me, other in ((self.m, self.f), (self.f, self.m)):
+            self._wire(me, other)
+
+    def _wire(self, me, other):
+        def send(pkt, me=me, other=other):
+            me.radio.sent.append(pkt)
+            if not me.radio.link_ok or me.tester.config.air != other.tester.config.air:
+                return
+            if isinstance(R.decode(pkt), R.CfgAck) and self.lost_acks > 0:
+                self.lost_acks -= 1
+                return
+            other.radio.inbox.append((pkt, -90))
+        me.tester.radio_send = send
+
+    def _run(self, sec, step=0.5):
+        for _ in range(int(sec / step)):
+            self.m.clock.advance(step)
+            self.f.clock.advance(step)
+            for _ in range(4):          # 届いたものへの返事まで、その場で回す
+                self.f.pump()
+                self.m.pump()
+
+    def _states(self, pi):
+        return [b["state"] for b in pi.bodies(B.KIND_RANGE_CONFIG_STATE)]
+
+    def test_both_switch_and_confirm(self):
+        self.m.tester.request_air(FIXED, 9, 125)
+        self.f.pump()
+        self.m.pump()
+        self._run(10)
+        self.assertEqual(self.m.tester.config.air, (9, 125))
+        self.assertEqual(self.f.tester.config.air, (9, 125))
+        self.assertEqual(self._states(self.m), ["asking", "switching", "confirmed"])
+        self.assertEqual(self._states(self.f), ["switching", "confirmed"])
+        last = self.m.bodies(B.KIND_RANGE_CONFIG_STATE)[-1]
+        self.assertEqual((last["sf"], last["bw"], last["default"]), (9, 125, {"sf": 7, "bw": 125}))
+        self.assertEqual(self.f.bodies(B.KIND_RANGE_HEARD), [], "確認の PING は記録に入れない")
+
+    def test_ping_after_switch_reports_new_air(self):
+        self.m.tester.request_air(FIXED, 9, 125)
+        self._run(10)
+        self.m.tester.ping(1, 5, FIXED, None)
+        self._run(1)
+        r = self.m.bodies(B.KIND_RANGE_RESULT)[-1]
+        self.assertTrue(r["ok"])
+        self.assertEqual((r["sf"], r["bw"]), (9, 125))
+        self.assertEqual(self.f.bodies(B.KIND_RANGE_HEARD)[-1]["sf"], 9)
+
+    def test_no_ack_changes_nothing(self):
+        self.m.radio.link_ok = False
+        self.m.tester.request_air(FIXED, 9, 125)
+        self._run(10)
+        self.assertEqual(self.m.tester.config.writes, [])
+        self.assertEqual(self.m.bodies(B.KIND_RANGE_CONFIG_STATE)[-1]["reason"], "no_ack")
+        self.assertEqual(sum(1 for p in self.m.radio.sent if isinstance(R.decode(p), R.Cfg)), R.CFG_TRIES)
+        self.m.radio.link_ok = True
+        self.m.tester.ping(1, 5, FIXED, None)
+        self._run(1)
+        self.assertTrue(self.m.bodies(B.KIND_RANGE_RESULT)[-1]["ok"], "失敗の後も今の設定で通信できる")
+
+    def test_first_ack_lost_is_recovered_by_retry(self):
+        self.lost_acks = 1
+        self.m.tester.request_air(FIXED, 9, 125)
+        self._run(10)
+        self.assertEqual(self._states(self.m)[-1], "confirmed")
+        self.assertEqual(self._states(self.f)[-1], "confirmed")
+
+    def test_all_acks_lost_peer_reverts(self):
+        self.lost_acks = 99
+        self.m.tester.request_air(FIXED, 9, 125)
+        self._run(R.SWITCH_DELAY + R.REVERT_SEC + 5)
+        self.assertEqual(self.m.tester.config.writes, [], "ACK が来なければ自分は変えない")
+        self.assertEqual(self.m.bodies(B.KIND_RANGE_CONFIG_STATE)[-1]["reason"], "no_ack")
+        self.assertEqual(self.f.tester.config.air, (7, 125), "相手は 30 秒で元に戻す")
+        self.assertEqual(self._states(self.f)[-1], "reverted")
+
+    def test_no_link_on_new_air_both_revert(self):
+        self.m.tester.request_air(FIXED, 5, 500)
+        self.f.pump()
+        self.m.pump()
+        self._run(R.SWITCH_DELAY + 1)
+        self.m.radio.link_ok = False        # 新しい設定では届かない
+        self.f.radio.link_ok = False
+        self._run(R.REVERT_SEC + 5)
+        self.assertEqual(self.m.tester.config.air, (7, 125))
+        self.assertEqual(self.f.tester.config.air, (7, 125))
+        self.assertEqual(self._states(self.m)[-1], "reverted")
+        self.assertEqual(self._states(self.f)[-1], "reverted")
+        self.assertEqual(self.m.tester.sf, 7)
+
+    def test_ping_during_switch_is_refused(self):
+        self.m.tester.request_air(FIXED, 9, 125)
+        self.m.tester.ping(1, 5, FIXED, None)
+        self.assertEqual(self.m.bodies(B.KIND_RANGE_RESULT)[-1]["reason"], "switching")
+
+    def test_second_request_during_switch_is_refused(self):
+        self.m.tester.request_air(FIXED, 9, 125)
+        self.m.tester.request_air(FIXED, 8, 125)
+        self.assertEqual(self.m.bodies(B.KIND_RANGE_CONFIG_STATE)[-1]["reason"], "busy")
+
+    def test_invalid_combination_is_refused(self):
+        self.m.tester.request_air(FIXED, 11, 125)
+        self.assertEqual(self.m.bodies(B.KIND_RANGE_CONFIG_STATE)[-1]["reason"], "invalid")
+        self.assertEqual(self.m.radio.sent, [])
+
+    def test_local_change_does_not_touch_peer(self):
+        self.m.tester.request_air(MOBILE, 8, 250)
+        self.assertEqual(self.m.tester.config.air, (8, 250))
+        self.assertEqual(self.f.tester.config.air, (7, 125))
+        self.assertEqual(self._states(self.m), ["confirmed"])
+        self.assertEqual(self.m.radio.sent, [])
+
+    def test_read_reports_module_value(self):
+        self.m.tester.config.air = (9, 250)
+        self.m.tester.request_air(BROADCAST_ADDR, 0, 0)
+        body = self.m.bodies(B.KIND_RANGE_CONFIG_STATE)[-1]
+        self.assertEqual((body["state"], body["sf"], body["bw"]), ("current", 9, 250))
+        self.assertEqual(self.m.tester.sf, 9)
+
+    def test_read_failure_when_wiring_is_wrong(self):
+        self.m.tester.config.write_ok = False
+        self.m.tester.request_air(BROADCAST_ADDR, 0, 0)
+        body = self.m.bodies(B.KIND_RANGE_CONFIG_STATE)[-1]
+        self.assertEqual((body["state"], body["reason"], body["sf"]), ("failed", "no_response", None))
+
+    def test_write_failure_on_leader(self):
+        self.m.tester.config.write_ok = False
+        self.m.tester.request_air(FIXED, 9, 125)
+        self.f.pump()
+        self.m.pump()
+        self.assertEqual(self.m.bodies(B.KIND_RANGE_CONFIG_STATE)[-1]["reason"], "no_response")
+        self.assertEqual(self.m.tester.sf, 7)
+
+    def test_on_air_callback(self):
+        seen = []
+        self.m.tester.on_air = lambda sf, bw_hz: seen.append((sf, bw_hz))
+        self.m.tester.request_air(MOBILE, 9, 250)
+        self.assertEqual(seen, [(9, 250_000)])
+
+    def test_config_through_ble_frame(self):
+        self.m.tester.on_ble(B.Frame(B.KIND_RANGE_CONFIG, dest=MOBILE, payload=R.config_payload(8, 500)))
+        self.assertEqual(self.m.tester.config.air, (8, 500))
+        self.m.tester.on_ble(B.Frame(B.KIND_RANGE_CONFIG, dest=MOBILE, payload=b"\x08"))   # 落ちずに捨てる
+        self.assertEqual(self.m.tester.config.air, (8, 500))
 
 
 class GatewayRangeTest(unittest.TestCase):
@@ -262,7 +438,7 @@ class GatewayRangeTest(unittest.TestCase):
     def test_info_has_range(self):
         self._write(B.Frame(B.KIND_HELLO, payload=hello_payload(b"x" * 8, 0)))
         info = json.loads([f for f in self.frames if f.kind == B.KIND_INFO][0].payload)
-        self.assertEqual(info["range"], 1)
+        self.assertEqual(info["range"], 2)
         self.assertEqual(info["lora"], {"sf": 7})
 
     def test_range_ping_goes_to_radio(self):
@@ -272,8 +448,15 @@ class GatewayRangeTest(unittest.TestCase):
         self.assertEqual((p.src, p.dest, p.sid, p.seq), (MOBILE, FIXED, 4, 3))
         self.clock.advance(R.PING_TIMEOUT)
         res = [json.loads(f.payload) for f in self.frames if f.kind == B.KIND_RANGE_RESULT]
-        self.assertEqual(res, [{"sid": 4, "seq": 3, "ok": False, "reason": "timeout"}])
+        self.assertEqual(res, [{"sid": 4, "seq": 3, "sf": 7, "bw": 125, "ok": False, "reason": "timeout"}])
         self.assertEqual(self.frames[-1].msg_id, 3)
+
+    def test_range_config_goes_to_tester(self):
+        self.tester.config = _Config()
+        self._write(B.Frame(B.KIND_RANGE_CONFIG, dest=MOBILE, payload=R.config_payload(9, 125)))
+        self.assertEqual(self.tester.config.air, (9, 125))
+        state = json.loads([f for f in self.frames if f.kind == B.KIND_RANGE_CONFIG_STATE][-1].payload)
+        self.assertEqual(state["state"], "confirmed")
 
     def test_range_pos_and_bad_payload(self):
         self._write(B.Frame(B.KIND_RANGE_POS, payload=R.pos_payload(R.Pos(26.0, 127.0, 2))))

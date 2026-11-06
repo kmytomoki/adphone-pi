@@ -619,6 +619,7 @@ def _start_mesh() -> threading.Thread:
     import os as _os
     from mesh.config import load_mesh_config, make_router_factory
     from mesh.explog import ExpLog, LoggingStore
+    from mesh.e220config import E220Config, make_gpio
     from mesh.gateway import MeshGateway
     from mesh.rangetest import RangePort, RangeTester
     from mesh.realtime import E220Port, RealtimeNode
@@ -632,7 +633,12 @@ def _start_mesh() -> threading.Thread:
     on_event = explog.wrap_event(_mesh_on_event) if explog else _mesh_on_event
     factory, identity, _ = make_router_factory(mc, on_event=on_event)
     # 距離テスト（mesh/rangetest.py）のパケットだけ、メッシュに渡さず抜き出す
-    range_tester = RangeTester(mc.address, sf=mc.sf, bw_hz=mc.bw_hz, airtime_budget=mc.airtime_budget)
+    def _on_air(sf: int, bw_hz: int) -> None:       # 距離テストで SF・帯域幅を変えたら、送信時間の計算もそろえる
+        _mesh_node.router.sf = sf
+        _mesh_node.router.bw_hz = bw_hz
+    range_tester = RangeTester(mc.address, sf=mc.sf, bw_hz=mc.bw_hz, airtime_budget=mc.airtime_budget,
+                               config=E220Config(lora_e220_b._get_serial, make_gpio(), lora_e220_b.flush_rx),
+                               on_air=_on_air)
     _mesh_node = RealtimeNode(RangePort(E220Port(), range_tester), factory, address=mc.address,
                               on_deliver=_mesh_on_deliver, explog=explog)
     _ble_out = asyncio.Queue()
