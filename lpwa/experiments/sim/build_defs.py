@@ -11,6 +11,7 @@ experiments/sim/build_defs.py  ―  シミュレーション実験 E1〜E3 の�
 方式（experiment_plan.md §1.1）:
     M1 / M1+ : managed_v2。relays に挙げたノードだけ ROUTER、ほかは CLIENT_MUTE
     M2       : managed_v2。全ノード CLIENT
+    M2A      : routed_v2 で direct_attempts = 0（C'。全員で中継 + 受信確認・再送。経路は使わない。E3c のみ）
     M3       : routed_v2。E2 では送信箱を通すが送り直さない（noretry）、E1・E3 では送信箱なし
     M4       : routed_v2 + 送信箱で送り直す（on）
 トポロジ: T1 line3 / T2 diamond4 / T3 ladder6 / T4 random20（鍵は事前に配る）
@@ -131,8 +132,48 @@ def build_e3() -> dict:
                          "送信予算（仮の 360 s/h）との比を一緒に示す"}}
 
 
+E3C_METHODS = ("M2", "M2A", "M3")
+
+
+def build_e3c() -> dict:
+    """E3 の M2 と M3 の差を 2 要因に分ける。M2 と M3 は「受信確認・再送」と「経路の決め方」の 2 つが違う
+    （results_sim.md §4）ので、間に M2A（C'）を入れる。
+
+    M2A = routed_v2 で direct_attempts = 0。学んだ経路を一度も使わず、毎回 WANT_ACK つきの管理型フラッディングで
+    送る。ACK の回数・タイムアウト・ACK の戻り方（届いた道筋の逆）・一斉送信の暗黙の ACK・送信予算は M3 と同じ。
+        M2 → M2A: 受信確認・再送のしくみ全体（個別宛ての ACK・再送、一斉送信の 1 回の送り直し、送信予算）
+        M2A → M3: 個別宛てのデータの経路の決め方だけ
+    負荷・トポロジ・seed は E3 と同じ。M2・M3 も同じ版のコードで回し直す（E3 との一致で再現性も確かめる）。"""
+    conds = []
+    compare = []
+    for t in ("T2", "T4"):
+        for iv in (60, 20, 5, 2):
+            names = {}
+            for m in E3C_METHODS:
+                name = "E3c-{}-I{:02d}-{}".format(t, iv, m)
+                c = {"condition": name, "scenario": TOPO[t], **_method("M3" if m == "M2A" else m),
+                     "messages": 1800 // iv, "mean_interval": iv}
+                if m == "M2A":
+                    c["router_overrides"] = {"direct_attempts": 0}
+                if t == "T4":
+                    c["prekeyed"] = True
+                conds.append(c)
+                names[m] = name
+            compare += [[names["M2"], names["M2A"]], [names["M2A"], names["M3"]], [names["M2"], names["M3"]]]
+    return {"name": "E3c", **COMMON, "conditions": conds, "compare": compare,
+            "description": "E3 の M3 − M2 を、受信確認・再送（M2A − M2）と経路の決め方（M3 − M2A）に分ける",
+            "criteria": {
+                "E3c": "新しい仮説は立てない。送信間隔ごとに最終到達率の差 M2A − M2（受信確認・再送の寄与）と"
+                       " M3 − M2A（経路の決め方の寄与）を 95% 信頼区間で示し、信頼区間が 0 を含まなければ"
+                       "その要因の効果ありとする。H3 の判定は E3 のまま変えない",
+                "notes": "M2 → M2A には一斉送信（T4 の約 3 割）の 1 回の送り直しと送信予算（仮の 360 s/h の 80% で"
+                         "フラッディングの中継を止める）も含まれるので、送り直しの回数（broadcast_retries）と"
+                         "予算で止めた中継の数（budget_drops）を並べて示す。M2A の DIRECT のデータ送信（direct_sent）が"
+                         " 0 であることを確かめる"}}
+
+
 def main() -> int:
-    for build in (build_e1, build_e2, build_e3):
+    for build in (build_e1, build_e2, build_e3, build_e3c):
         d = build()
         path = os.path.join(HERE, d["name"] + ".json")
         with open(path, "w", encoding="utf-8") as f:
