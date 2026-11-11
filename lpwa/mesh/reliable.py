@@ -34,22 +34,24 @@ ManagedFloodRouter（Phase 3）に次を足したもの（名前: routed_v2）:
     再送は重複判定で試行回数を無視するので、すでに受け取ったノードは中継しない。
 
 送信予算（ARIB STD-T108）
-    直近 1 時間の自分の送信時間が airtime_budget × budget_ratio を超えたら、
-    フラッディングの中継をやめる（自分のメッセージと DIRECT の転送は続ける）。
+    既定（airtime_cap_mode="legacy"）: 直近 1 時間の自分の送信時間が airtime_budget × budget_ratio を
+    超えたら、フラッディングの中継をやめる（自分のメッセージと DIRECT の転送・ACK・再送は続けるので、
+    送信時間は予算を超えうる。docs/research/results_sim.md §5.3）。
+    airtime_cap_mode="priority": すべての送信に上限をかけ、ACK を最後まで残す（mesh/airtime_cap.py）。
+    上限で捨てた送信はリンクの失敗とみなさない（_send_tracked・_on_hop_timeout・_attempt）。
     既定の 360 秒/時は仮の値。E220-900JP の設定と ARIB の区分を確認して決めること。
 """
 from __future__ import annotations
 
 import struct
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 
 from . import packet as P
-from .airtime import lora_airtime
 from .core import MessageKey, NodeContext, TimerHandle, TxMeta
 from .identity import CryptoError
 from .links import LinkTable
-from .router import _E220_OVERHEAD, ManagedFloodRouter, RouterStats
+from .router import ManagedFloodRouter, RouterStats
 
 NACK_ROUTE_BROKEN = 1
 
@@ -113,15 +115,13 @@ class ReliableRouter(ManagedFloodRouter):
                  airtime_budget: float = 360.0, budget_ratio: float = 0.8,
                  broadcast_retry: bool = True, max_avg_link_cost: float = 3.0,
                  node_silent_sec: float = 60.0, track_ack_hops: bool = True, **kw):
-        super().__init__(ctx, **kw)
+        super().__init__(ctx, airtime_budget=airtime_budget, budget_ratio=budget_ratio, **kw)
         if not 1 <= max_attempts <= P.MAX_ATTEMPT + 1:
             raise ValueError("max_attempts は 1〜{}".format(P.MAX_ATTEMPT + 1))
         self.max_attempts = max_attempts
         self.direct_attempts = direct_attempts
         self.hop_retries = hop_retries
         self.route_ttl = route_ttl
-        self.airtime_budget = airtime_budget
-        self.budget_ratio = budget_ratio
         self.broadcast_retry = broadcast_retry
         self.max_avg_link_cost = max_avg_link_cost
         self.node_silent_sec = node_silent_sec
@@ -137,7 +137,6 @@ class ReliableRouter(ManagedFloodRouter):
         self._delivered: OrderedDict[tuple[int, int], float] = OrderedDict()
         self._ack_sent: dict[tuple[int, int], float] = {}
         self._bcast_waits: dict[tuple, TimerHandle] = {}
-        self._airlog: deque[tuple[float, float]] = deque()
 
     # ════════════════════════════════════════════════════════
     #  経路（リンク品質表の上の最小コスト経路）
@@ -234,15 +233,21 @@ class ReliableRouter(ManagedFloodRouter):
         frags = P.fragment(base, body)
         key = MessageKey(self.addr, out.msg_id)
         kind = "origin" if out.attempt == 0 else "retry"
+        sent = False
         for f in frags:
             self._mark_seen(self._dkey(f))
-            self._send_tracked(f, TxMeta(kind, key))
-        out.last_route = route
-        if direct:
-            out.direct_tries += 1
-            self.stats.direct_sent += 1
+            sent = self._send_tracked(f, TxMeta(kind, key)) or sent
+        if not sent:
+            # 送信時間の上限で 1 つも送れなかった: 経路のせいではないので、DIRECT の失敗に数えず、
+            # 経路のリンクも悪く見積もらない。タイマーは張り、空いたら送り直す
+            out.last_route = None
         else:
-            self.stats.flood_sent += 1
+            out.last_route = route
+            if direct:
+                out.direct_tries += 1
+                self.stats.direct_sent += 1
+            else:
+                self.stats.flood_sent += 1
         timeout = self._e2e_timeout(direct, len(route) if direct else self.hop_limit,
                                     len(frags[-1].encode()), len(frags))
         timeout *= 1.5 ** out.attempt
@@ -287,19 +292,27 @@ class ReliableRouter(ManagedFloodRouter):
         self._attempt(out)
 
     # ── 区間ごとの確認と再送 ────────────────────────────────
-    def _send_tracked(self, pkt: P.Packet, meta: TxMeta) -> None:
-        """送信し、DIRECT なら次のノードが受け取ったかを立ち聞きで確かめる。"""
-        self._tx(pkt, meta)
+    def _send_tracked(self, pkt: P.Packet, meta: TxMeta) -> bool:
+        """送信し、DIRECT なら次のノードが受け取ったかを立ち聞きで確かめる。
+
+        送信時間の上限で捨てたら False。区間の確認は始めない（送っていないのにリンクの失敗と
+        みなさないため）。他ノードのパケットの転送なら「受け取った」記録も消し、前の区間の
+        ノードが送り直してきたら転送をやり直す（HOP_ACK で「先へ渡した」と嘘をつかないため）。
+        """
+        if not self._tx(pkt, meta):
+            if pkt.src != self.addr:
+                self._seen.pop(self._dkey(pkt), None)
+            return False
         if not pkt.is_direct:
-            return
+            return True
         if pkt.type in (P.TYPE_ACK, P.TYPE_NACK) and not self.track_ack_hops:
-            return
+            return True
         if pkt.next_hop != pkt.dest:
             expect_forward = True
         elif pkt.type == P.TYPE_DATA and pkt.flags & P.FLAG_WANT_ACK and not pkt.is_fragment:
             expect_forward = False
         else:
-            return     # 宛先が返事をしないパケット（ACK・NACK の最後の区間など）
+            return True     # 宛先が返事をしないパケット（ACK・NACK の最後の区間など）
         k = self._dkey(pkt)
         old = self._hop_waits.pop(k, None)
         if old is not None and old.timer is not None:
@@ -309,6 +322,7 @@ class ReliableRouter(ManagedFloodRouter):
         if not expect_forward:
             self._ack_index[(pkt.dest, pkt.msg_id)] = k
         self._arm_hop_timer(k, hw)
+        return True
 
     def _arm_hop_timer(self, k: tuple, hw: _HopWait) -> None:
         slot = self.slot_time(len(hw.pkt.encode()))
@@ -321,9 +335,13 @@ class ReliableRouter(ManagedFloodRouter):
         if hw is None:
             return
         if hw.tries < self.hop_retries:
+            if not self._tx(hw.pkt, hw.meta):
+                # 送信時間の上限で送り直せない: リンクの失敗とはみなさずに確認をやめる
+                # （自分が送信元なら端から端の再送のタイマーが後を引き継ぐ）
+                self._clear_hop_wait(k)
+                return
             hw.tries += 1
             self.stats.hop_retries += 1
-            self._tx(hw.pkt, hw.meta)
             self._arm_hop_timer(k, hw)
             return
         self._clear_hop_wait(k)
@@ -562,20 +580,10 @@ class ReliableRouter(ManagedFloodRouter):
             self._event("broadcast_relayed", msg_id=k[1])
 
     def _maybe_relay(self, pkt: P.Packet, raw_len: int, rssi: int | None) -> None:
-        if self.budget_used() > self.airtime_budget * self.budget_ratio:
+        # legacy の送信予算: 中継を予約する時点で予算の budget_ratio を超えていたら中継しない。
+        # priority では送信の直前（ManagedFloodRouter._tx）にすべての送信を確かめる
+        if (self.airtime_cap_mode == "legacy"
+                and self.budget_used() > self.airtime_budget * self.budget_ratio):
             self.stats.budget_drops += 1
             return
         super()._maybe_relay(pkt, raw_len, rssi)
-
-    # ── 送信予算 ────────────────────────────────────────────
-    def _tx(self, pkt: P.Packet, meta: TxMeta) -> None:
-        raw_len = len(pkt.encode())
-        self._airlog.append((self.ctx.now(), lora_airtime(raw_len + _E220_OVERHEAD, self.sf, self.bw_hz)))
-        super()._tx(pkt, meta)
-
-    def budget_used(self) -> float:
-        """直近 1 時間の送信時間（秒）。"""
-        horizon = self.ctx.now() - 3600.0
-        while self._airlog and self._airlog[0][0] < horizon:
-            self._airlog.popleft()
-        return sum(a for _, a in self._airlog)

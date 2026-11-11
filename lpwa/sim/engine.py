@@ -124,7 +124,7 @@ class SimNode:
         air = sim.params.airtime(len(pkt))
         tx = Transmission(self.address, pkt, meta, sim.now, sim.now + air)
         sim.medium.begin(tx)
-        sim.metrics.on_tx(self.address, meta, air)
+        sim.metrics.on_tx(self.address, meta, air, sim.now)
         sim.schedule(tx.end, lambda: self._end_air(tx, gen))
 
     def _end_air(self, tx: Transmission, gen: int) -> None:

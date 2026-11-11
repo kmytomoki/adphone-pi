@@ -26,6 +26,7 @@ from typing import Callable
 
 from . import packet as P
 from .airtime import lora_airtime, lora_sensitivity
+from .airtime_cap import CAP_MODES, TIER_CONTROL, TIER_DATA, TIER_RELAY, AirtimeLog, tier_of
 from .core import Delivery, MessageKey, NodeContext, TimerHandle, TxMeta
 from .identity import CryptoError, Identity
 from .nodedb import NEIGHBOR_TTL_SEC, NodeDB
@@ -66,6 +67,10 @@ class RouterStats:
     key_conflicts: int = 0
     send_expired: int = 0
     key_requests: int = 0
+    # 送信時間の上限で捨てた送信（airtime_cap_mode="priority" のときだけ増える。mesh/airtime_cap.py）
+    cap_drops_relay: int = 0
+    cap_drops_data: int = 0
+    cap_drops_control: int = 0
 
 
 class ManagedFloodRouter:
@@ -81,6 +86,8 @@ class ManagedFloodRouter:
                  rssi_low_margin: float = 3.0, rssi_high_margin: float = 20.0,
                  seen_ttl: float = 600.0, seen_max: int = 2048,
                  pending_hold: float = 120.0, key_request_gap: float = 30.0,
+                 airtime_cap_mode: str = "legacy", airtime_budget: float = 360.0,
+                 budget_ratio: float = 0.8, data_ratio: float = 0.95, airtime_window: float = 3600.0,
                  on_event: Callable[[str, dict], None] | None = None):
         self.ctx = ctx
         self.addr = ctx.address
@@ -106,6 +113,17 @@ class ManagedFloodRouter:
         self.key_request_gap = key_request_gap
         self.on_event = on_event
         self.stats = RouterStats()
+        # 送信時間の上限（mesh/airtime_cap.py）。legacy なら記録するだけで送信は止めない
+        if airtime_cap_mode not in CAP_MODES:
+            raise ValueError("airtime_cap_mode は {} のいずれか（現在 {}）".format(
+                "/".join(CAP_MODES), airtime_cap_mode))
+        if not 0 < budget_ratio <= data_ratio <= 1:
+            raise ValueError("0 < budget_ratio ≤ data_ratio ≤ 1 にすること")
+        self.airtime_cap_mode = airtime_cap_mode
+        self.airtime_budget = airtime_budget
+        self.budget_ratio = budget_ratio
+        self.data_ratio = data_ratio
+        self._airlog = AirtimeLog(airtime_window)
 
         # msg_id = 起動ごとの乱数(上位 16bit) + 連番(下位 16bit)
         self._boot_id = rnd.getrandbits(16)
@@ -296,8 +314,8 @@ class ManagedFloodRouter:
             return
         out = pr.pkt.relayed_by(self.addr, pr.q)
         kind = "announce" if out.type == P.TYPE_ANNOUNCE else "relay"
-        self._tx(out, TxMeta(kind, MessageKey(out.src, out.msg_id)))
-        self.stats.relayed += 1
+        if self._tx(out, TxMeta(kind, MessageKey(out.src, out.msg_id))):
+            self.stats.relayed += 1
 
     # ── フック（Phase 4 の ReliableRouter が上書きする） ────
     def _dkey(self, pkt: P.Packet) -> tuple:
@@ -313,8 +331,29 @@ class ManagedFloodRouter:
             return P.LINK_Q_UNKNOWN
         return int(min(254, max(0, round(rssi - self.sensitivity))))
 
-    def _tx(self, pkt: P.Packet, meta: TxMeta) -> None:
-        self.ctx.transmit(pkt.encode(), meta)
+    def _tx(self, pkt: P.Packet, meta: TxMeta) -> bool:
+        """送信する。送信時間の上限で捨てたら False（legacy では必ず送るので常に True）。"""
+        raw = pkt.encode()
+        air = lora_airtime(len(raw) + _E220_OVERHEAD, self.sf, self.bw_hz)
+        now = self.ctx.now()
+        if self.airtime_cap_mode == "priority":
+            tier = tier_of(pkt, self.addr)
+            limit = self.airtime_budget * {TIER_RELAY: self.budget_ratio, TIER_DATA: self.data_ratio,
+                                           TIER_CONTROL: 1.0}[tier]
+            if self._airlog.used(now) + air > limit:
+                name = "cap_drops_" + tier
+                setattr(self.stats, name, getattr(self.stats, name) + 1)
+                # msg_id ではなく pkt_msg_id（送信箱が自分のメッセージの結果と取り違えないように）
+                self._event("airtime_cap_drop", tier=tier, kind=meta.kind, type=pkt.type,
+                            src=pkt.src, pkt_msg_id=pkt.msg_id)
+                return False
+        self._airlog.add(now, air)
+        self.ctx.transmit(raw, meta)
+        return True
+
+    def budget_used(self) -> float:
+        """直近 airtime_window 秒（既定 1 時間）の自分の送信時間（秒）。"""
+        return self._airlog.used(self.ctx.now())
 
     # ── 種類ごとの処理（False を返したら中継しない） ─────────
     def _on_announce(self, pkt: P.Packet) -> bool:

@@ -175,7 +175,10 @@
    "key_requests": 0,
    "relay_cancelled": 1,
    "relayed": 144,
-   "send_expired": 0
+   "send_expired": 0,
+   "cap_drops_relay": 0,
+   "cap_drops_data": 0,
+   "cap_drops_control": 0
   },
   "routers": [],
   "rx_results": {
@@ -237,7 +240,10 @@
    "key_requests": 11,
    "relay_cancelled": 902,
    "relayed": 796,
-   "send_expired": 0
+   "send_expired": 0,
+   "cap_drops_relay": 0,
+   "cap_drops_data": 0,
+   "cap_drops_control": 0
   },
   "routers": [],
   "rx_results": {
@@ -299,7 +305,10 @@
    "key_requests": 14,
    "relay_cancelled": 880,
    "relayed": 663,
-   "send_expired": 1
+   "send_expired": 1,
+   "cap_drops_relay": 0,
+   "cap_drops_data": 0,
+   "cap_drops_control": 0
   },
   "routers": [],
   "rx_results": {
@@ -375,7 +384,10 @@
    "relayed": 175,
    "retries": 3,
    "send_expired": 0,
-   "send_failed": 0
+   "send_failed": 0,
+   "cap_drops_relay": 0,
+   "cap_drops_data": 0,
+   "cap_drops_control": 0
   },
   "routers": [],
   "rx_results": {
@@ -454,7 +466,10 @@
    "relayed": 810,
    "retries": 26,
    "send_expired": 1,
-   "send_failed": 0
+   "send_failed": 0,
+   "cap_drops_relay": 0,
+   "cap_drops_data": 0,
+   "cap_drops_control": 0
   },
   "routers": [],
   "rx_results": {
@@ -534,7 +549,10 @@
    "relayed": 702,
    "retries": 9,
    "send_expired": 0,
-   "send_failed": 0
+   "send_failed": 0,
+   "cap_drops_relay": 0,
+   "cap_drops_data": 0,
+   "cap_drops_control": 0
   },
   "routers": [],
   "rx_results": {

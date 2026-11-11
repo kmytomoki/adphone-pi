@@ -70,6 +70,8 @@ class Metrics:
         self.tx_by_kind: Counter[str] = Counter()
         self.rx_results: Counter[str] = Counter()
         self.airtime_by_node: defaultdict[int, float] = defaultdict(float)
+        # ノードごとの (送信を始めた時刻, 送信時間)。「どの窓をとっても」の最大を出すのに使う
+        self.tx_log_by_node: defaultdict[int, list[tuple[float, float]]] = defaultdict(list)
         self.lbt_deferrals = 0
         self.node_events: list[tuple[str, int, float]] = []   # (stop / restart, ノード, 時刻)
         self.fault_start: float | None = None                 # 最初の障害の時刻（前後の区切り）
@@ -120,14 +122,33 @@ class Metrics:
             rec = self.messages.get(self._alias[key])
         return rec
 
-    def on_tx(self, sender: int, meta: TxMeta, airtime: float) -> None:
+    def on_tx(self, sender: int, meta: TxMeta, airtime: float, at: float | None = None) -> None:
         self.tx_by_kind[meta.kind] += 1
         self.airtime_by_node[sender] += airtime
+        if at is not None:
+            self.tx_log_by_node[sender].append((at, airtime))
         rec = self._lookup(meta.key)
         if rec is not None:
             rec.tx_count += 1
             rec.airtime += airtime
             rec.tx_kinds[meta.kind] += 1
+
+    def max_airtime_in_window(self, window: float) -> float:
+        """長さ window 秒のどの窓をとっても、1 台の送信時間の合計がこれを超えない最小の値（秒）。
+
+        窓の始まりを各送信の開始時刻に置いて調べれば足りる（窓をずらして合計が増えるのは、
+        送信の開始が窓に入るときだけ）。窓の終わりにかかる送信も全部を数える（安全側）。
+        """
+        best = 0.0
+        for log in self.tx_log_by_node.values():
+            j, total = 0, 0.0
+            for i, (t0, _) in enumerate(log):
+                while j < len(log) and log[j][0] < t0 + window:
+                    total += log[j][1]
+                    j += 1
+                best = max(best, total)
+                total -= log[i][1]
+        return best
 
     def on_rx_result(self, reason: str) -> None:
         self.rx_results[reason] += 1
@@ -209,6 +230,9 @@ class Metrics:
                                if self.rx_results else None),
             "max_airtime_per_hour": (max(self.airtime_by_node.values()) / duration * 3600
                                      if self.airtime_by_node and duration > 0 else 0.0),
+            # どの 1 時間（30 分）をとっても、の最大（全ノードの中で最大。送信を始めた時刻で数える）
+            "max_airtime_any_hour": self.max_airtime_in_window(3600.0),
+            "max_airtime_any_30min": self.max_airtime_in_window(1800.0),
             "lbt_deferrals": self.lbt_deferrals,
         }
 

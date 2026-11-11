@@ -13,6 +13,8 @@ setting.ini [E220-900JP] で使うキー:
     sf / bw               E220 の拡散率 / 帯域（kHz）。中継の待ち時間の計算に使う
     routing               routed（既定。ACK・経路学習・DIRECT。Phase 4）/ flood（管理型フラッディングのみ。Phase 3）
     airtime_budget_sec    1 時間あたりの送信時間の上限（秒, 既定 360 は仮の値）。80% を超えたら中継を控える
+    airtime_cap_mode      legacy（既定。上の「中継を控える」だけ。routing=flood では上限なし）/
+                          priority（すべての送信に上限をかけ、ACK を最後まで残す。mesh/airtime_cap.py）
     state_dir             鍵ファイルと NodeDB の置き場所（既定: setting.ini と同じ場所の state/）
 """
 from __future__ import annotations
@@ -22,6 +24,7 @@ import os
 from dataclasses import dataclass
 from typing import Callable
 
+from .airtime_cap import CAP_MODES
 from .identity import ROLES, Identity, load_group_key
 from .nodedb import NodeDB
 from .reliable import ReliableRouter
@@ -46,6 +49,7 @@ class MeshConfig:
     state_dir: str = "state"
     routing: str = "routed"
     airtime_budget: float = 360.0
+    airtime_cap_mode: str = "legacy"
 
     @property
     def identity_path(self) -> str:
@@ -64,6 +68,9 @@ def load_mesh_config(cfg: configparser.ConfigParser, config_path: str) -> MeshCo
     routing = g("routing", "routed").strip().lower()
     if routing not in ROUTING:
         raise ValueError("routing は {} のいずれか（現在 {}）".format("/".join(ROUTING), routing))
+    cap_mode = g("airtime_cap_mode", "legacy").strip().lower()
+    if cap_mode not in CAP_MODES:
+        raise ValueError("airtime_cap_mode は {} のいずれか（現在 {}）".format("/".join(CAP_MODES), cap_mode))
     gk = load_group_key(g("group_key_hex", ""), int(g("group_key_id", "0")))
     state_dir = g("state_dir", "").strip() or os.path.join(
         os.path.dirname(os.path.abspath(config_path)), "state")
@@ -80,6 +87,7 @@ def load_mesh_config(cfg: configparser.ConfigParser, config_path: str) -> MeshCo
         state_dir=state_dir,
         routing=routing,
         airtime_budget=float(g("airtime_budget_sec", "360")),
+        airtime_cap_mode=cap_mode,
     )
 
 
@@ -91,11 +99,12 @@ def make_router_factory(mc: MeshConfig, on_event: Callable[[str, dict], None] | 
     common = dict(identity=identity, nodedb=nodedb, role=mc.role, hop_limit=mc.hop_limit,
                   group_key=mc.group_key, group_key_id=mc.group_key_id, node_name=mc.node_name,
                   announce_interval=mc.announce_interval, sf=mc.sf, bw_hz=mc.bw_hz,
+                  airtime_budget=mc.airtime_budget, airtime_cap_mode=mc.airtime_cap_mode,
                   on_event=on_event)
 
     def factory(ctx):
         if mc.routing == "flood":
             return ManagedFloodRouter(ctx, **common)
-        return ReliableRouter(ctx, airtime_budget=mc.airtime_budget, **common)
+        return ReliableRouter(ctx, **common)
 
     return factory, identity, nodedb

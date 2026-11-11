@@ -172,8 +172,48 @@ def build_e3c() -> dict:
                          " 0 であることを確かめる"}}
 
 
+E3CAP_VARIANTS = {
+    # 規則どおり: どの 1 時間をとっても 360 秒（ARIB STD-T108。今の E220 の設定に本当にかかるかは未確認, R-02）
+    "H": {"airtime_cap_mode": "priority", "airtime_budget": 360.0, "airtime_window": 3600.0},
+    # 比例版: どの 30 分をとっても 180 秒。E3 の 1 試行（約 34 分）は 1 時間より短く、規則どおりだと試行の中で
+    # 予算を前借りできるので、ずっと混んでいる状態（平均 360 秒/時）の近似として上限を試行の長さに合わせて縮める
+    "P": {"airtime_cap_mode": "priority", "airtime_budget": 180.0, "airtime_window": 1800.0},
+}
+
+
+def build_e3cap() -> dict:
+    """E3 を送信時間の上限ありでやり直す（中間発表の外部レビューの指摘。results_sim.md §5.3）。
+
+    E3 では送信予算が「80% を超えたらフラッディングの中継をやめる」だけだったので、T2・2 秒間隔の M3 で
+    1 台の送信時間が 1,310 秒/時に達した。E3cap では airtime_cap_mode="priority"（mesh/airtime_cap.py）で
+    M1・M2・M3 のすべての送信に上限をかける（中継 80%・自分のメッセージ／再送／DIRECT の転送 95%・
+    ACK 100%。超える送信は捨てる）。上限以外の条件（トポロジ・負荷・方式・seed）は E3 と同じ。"""
+    base = build_e3()
+    conds = []
+    compare = []
+    for v, overrides in E3CAP_VARIANTS.items():
+        for c in base["conditions"]:
+            conds.append({**c, "condition": c["condition"].replace("E3-", "E3cap-{}-".format(v), 1),
+                          "router_overrides": dict(overrides)})
+        compare += [[a.replace("E3-", "E3cap-{}-".format(v), 1), b.replace("E3-", "E3cap-{}-".format(v), 1)]
+                    for a, b in base["compare"]]
+    return {"name": "E3cap", **COMMON, "conditions": conds, "compare": compare,
+            "description": "E3 を送信時間の上限あり（H: どの 1 時間でも 360 秒 / P: どの 30 分でも 180 秒）でやり直す",
+            "criteria": {
+                "H3": "E3 と同じ基準を、上限ありの H と P それぞれに当てはめる: M3 − M2 の最終到達率の差が、"
+                      "送信間隔が短くなるにつれて単調に縮む（各間隔の差の 95% 信頼区間で示す）。縮む負荷の範囲を"
+                      "示せれば支持、試した範囲で縮まなければ不支持",
+                "cap_check": "実装の確認: すべての試行で、1 台の送信時間の「どの窓をとっても」の最大が、H では"
+                             " max_airtime_any_hour ≤ 360 秒、P では max_airtime_any_30min ≤ 180 秒（E220 の送信待ちで"
+                             "実際の開始が遅れる分として 1 パケット 0.2 秒まで許す）。超えた試行があれば結果を使わない",
+                "notes": "上限なしの E3 との差（同じ方式・トポロジ・間隔・seed）は記述として示し、判定には使わない。"
+                         "上限で捨てた送信の数（router_stats の cap_drops_relay / data / control）を並べて示す。"
+                         "M2 と M3 は 2 要因が違うので、差の原因をどちらかに帰属させない（E3 と同じ）。"
+                         "結果は「上限がかかる場合」の評価（E220 の今の設定に 360 秒の上限がかかるかは未確認, R-02）"}}
+
+
 def main() -> int:
-    for build in (build_e1, build_e2, build_e3, build_e3c):
+    for build in (build_e1, build_e2, build_e3, build_e3c, build_e3cap):
         d = build()
         path = os.path.join(HERE, d["name"] + ".json")
         with open(path, "w", encoding="utf-8") as f:
