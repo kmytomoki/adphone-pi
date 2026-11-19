@@ -40,3 +40,10 @@ group_key_id=0
 packet_gap_sec=0.2
 transport_frame_enabled=1
 transport_legacy_fallback=0
+
+[GNSS]
+# ノードの GNSS（L76K）。port が空なら使わない（mesh/gnss.py）
+# Pi 4 は /boot/firmware/config.txt に dtoverlay=uart5 を足し、GPIO12(TX)/GPIO13(RX) につなぐ
+# デバイス名（/dev/ttyAMA5 など）は OS 版で変わるので ls /dev/ttyAMA* で確認すること
+port=
+baud=9600

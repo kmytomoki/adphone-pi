@@ -9,6 +9,7 @@ mesh/gateway.py  ―  スマホ（BLE）とメッシュのあいだの処理（P
 - 届かなかったメッセージは送信箱に残し、間隔を延ばしながら保持期間まで送り直す（蓄積転送）
 - 距離テスト（RANGE_PING / RANGE_POS / RANGE_CONFIG）は range_tester（mesh/rangetest.py）に渡す
 - HOP_CONFIG でこの Pi の中継回数の上限（hop_limit）を変え、save_hop に残す（mesh/config.py の overrides.json）
+- GNSS（mesh/gnss.py）があれば、ノードの位置を GNSS としてスマホへ送る（HELLO・GNSS_REQ のたびと、変わったとき）
 
 すべてメッシュのスレッド（RealtimeNode のループ）で動かす。BLE のコールバックからは
 RealtimeNode.post() で渡すこと。スマホへの通知は notify(チャンク) を呼ぶだけで、
@@ -34,6 +35,8 @@ log = logging.getLogger("mesh.gateway")
 
 _TICK_SEC = 30.0
 _PURGE_SEC = 600.0
+_GNSS_TICK_SEC = 5.0          # ノードの位置が変わっていないか見る間隔
+_GNSS_REFRESH_SEC = 30.0      # 変わっていなくても送り直す間隔（経過秒を新しくするため）
 
 
 class MeshGateway:
@@ -42,7 +45,8 @@ class MeshGateway:
                  retry_base: float = 300.0, retry_max: float = 3600.0, history_limit: int = 50,
                  wall: Callable[[], float] = time.time, range_tester=None,
                  hop_default: int | None = None,
-                 save_hop: Callable[[int | None], None] | None = None):
+                 save_hop: Callable[[int | None], None] | None = None,
+                 gnss=None):
         self.ctx = ctx
         self.wall = wall
         self.router = router
@@ -56,6 +60,12 @@ class MeshGateway:
         self.save_hop = save_hop
         if hop_now is not None:
             self.info.update(hop_cfg=1, hop_limit=hop_now, hop_limit_default=self.hop_default)
+        # ノードの GNSS（mesh/gnss.py の GnssReader / GnssState。snapshot() を持つもの）
+        self.gnss = gnss
+        self._gnss_last_key = None
+        self._gnss_last_sent = -1e9
+        if gnss is not None:
+            self.info["gnss"] = 1
         self.range_tester = range_tester
         if range_tester is not None:
             self.info["range"] = 2
@@ -77,6 +87,8 @@ class MeshGateway:
         """前回の続き（Pi の再起動前に送れていなかったもの）を整理して、定期処理を始める。"""
         self.store.recover(self.wall())
         self.ctx.call_later(1.0, self._tick)
+        if self.gnss is not None:
+            self.ctx.call_later(_GNSS_TICK_SEC, self._gnss_tick)
 
     # ════════════════════════════════════════════════════════
     #  スマホ → Pi
@@ -103,6 +115,8 @@ class MeshGateway:
             self._send_nodes()
         elif frame.kind == B.KIND_HOP_CONFIG:
             self._on_hop_config(frame)
+        elif frame.kind == B.KIND_GNSS_REQ:
+            self._send_gnss(force=True)
         elif frame.kind in (B.KIND_RANGE_PING, B.KIND_RANGE_POS, B.KIND_RANGE_CONFIG) and self.range_tester is not None:
             self.range_tester.on_ble(frame)
 
@@ -117,6 +131,7 @@ class MeshGateway:
         if since > last:
             since = 0           # Pi の受信箱が作り直された（または別の Pi の番号）
         self._send_info()
+        self._send_gnss(force=True)
         for item in self.store.inbox_since(since, self.history_limit):
             self._send(B.Frame(B.KIND_MSG, item.seq, item.src, item.dest, item.payload))
         for item in self.store.outbox_for_client(client_id, self.wall() - self.store.hold_sec):
@@ -126,6 +141,31 @@ class MeshGateway:
         payload = {**self.info, "addr": self.addr, "last_seq": self.store.last_seq()}
         self._send(B.Frame(B.KIND_INFO, src=self.addr,
                            payload=json.dumps(payload, ensure_ascii=False).encode("utf-8")))
+
+    def _send_gnss(self, force: bool = False) -> None:
+        """ノードの位置を送る。force でなければ、位置（種別・座標・精度・衛星数）が変わったときと、
+        前回から _GNSS_REFRESH_SEC たったとき（経過秒を新しくするため）だけ送る。"""
+        if self.gnss is None:
+            return
+        try:
+            snap = self.gnss.snapshot()
+        except Exception as e:  # noqa: BLE001  GNSS の不具合でゲートウェイを止めない
+            log.warning("[GNSS] 位置を読めない: %s", e)
+            return
+        fix = snap.fix
+        key = (snap.kind,) + ((round(fix.lat, 6), round(fix.lon, 6), fix.acc_m, fix.sats) if fix else ())
+        now = self.ctx.now()
+        if not force and key == self._gnss_last_key and now - self._gnss_last_sent < _GNSS_REFRESH_SEC:
+            return
+        self._gnss_last_key = key
+        self._gnss_last_sent = now
+        self._send(B.Frame(B.KIND_GNSS, src=self.addr, payload=B.gnss_payload(
+            snap.kind, fix.lat if fix else None, fix.lon if fix else None,
+            fix.acc_m if fix else None, fix.sats if fix else None, snap.age_sec)))
+
+    def _gnss_tick(self) -> None:
+        self._send_gnss()
+        self.ctx.call_later(_GNSS_TICK_SEC, self._gnss_tick)
 
     def _on_hop_config(self, frame: B.Frame) -> None:
         """中継回数の上限を変える。この Pi が送り出すパケット（つながっているスマホのメッセージ・

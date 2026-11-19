@@ -621,6 +621,7 @@ def _start_mesh() -> threading.Thread:
     from mesh.explog import ExpLog, LoggingStore
     from mesh.e220config import E220Config, make_gpio
     from mesh.gateway import MeshGateway
+    from mesh.gnss import GnssReader, GnssState, load_gnss_settings
     from mesh.rangetest import RangePort, RangeTester
     from mesh.realtime import E220Port, RealtimeNode
     from mesh.store import Store
@@ -648,13 +649,21 @@ def _start_mesh() -> threading.Thread:
     if explog:
         explog.attach(_mesh_node)
         logger.info("[EXPLOG] 実験用ログ: %s", explog.path)
+    # ノードの GNSS（L76K）。setting.ini の [GNSS] port があるときだけ（mesh/gnss.py）
+    gnss = None
+    gnss_cfg = load_gnss_settings(cp)
+    if gnss_cfg:
+        gnss = GnssReader(gnss_cfg[0], gnss_cfg[1],
+                          GnssState(_os.path.join(mc.state_dir, "gnss_install.json")))
+        gnss.start()
+        logger.info("[INIT] GNSS: %s（%d bps）", gnss_cfg[0], gnss_cfg[1])
     _gateway = MeshGateway(
         _mesh_node, _mesh_node.router, store, _ble_notify_from_mesh,
         info={"name": mc.node_name, "routing": mc.routing, "hop_limit": mc.hop_limit,
               "group": mc.group_key is not None, "fingerprint": identity.fingerprint,
               "lora": _lora_info(cp)},
         default_dest=lora_e220_b.TARGET_ADDRESS, range_tester=range_tester,
-        hop_default=ini_hop, save_hop=lambda v: save_hop_override(mc.state_dir, v))
+        hop_default=ini_hop, save_hop=lambda v: save_hop_override(mc.state_dir, v), gnss=gnss)
     _mesh_node.post(_gateway.start)
     logger.info("[INIT] v2 メッシュ  self=0x%04X  役割=%s  経路=%s  hop_limit=%d%s  指紋=%s  グループ鍵=%s",
                 mc.address, mc.role, mc.routing, mc.hop_limit,

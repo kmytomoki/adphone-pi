@@ -37,6 +37,11 @@ kind:
   HOP_CONFIG   スマホ→Pi: つながっている Pi の中継回数の上限（hop_limit）を変える
                （payload = hop_limit 1B。HOP_DEFAULT は setting.ini の値に戻す）。
                Pi は変えた後の INFO（hop_limit / hop_limit_default）を全スマホへ返す
+  GNSS_REQ     スマホ→Pi: ノードの GNSS の位置を求める（payload なし）
+  GNSS         Pi→スマホ: ノードの位置（payload = 種別 1B + 緯度 i4 + 経度 i4 + 精度 u2 + 衛星数 u1
+               + 経過秒 u2。種別 0=なし / 1=今の測位 / 2=保存した設置位置。緯度・経度は 度×1e7、
+               なしは NO_COORD、精度（m）・経過秒のなしは 0xFFFF、衛星数のなしは 0xFF。mesh/gnss.py）。
+               GNSS のある Pi は INFO に gnss=1 を入れ、HELLO・GNSS_REQ のたびと、位置が変わったときに送る
 """
 from __future__ import annotations
 
@@ -64,9 +69,11 @@ KIND_RANGE_POS = 0x0A
 KIND_RANGE_CONFIG = 0x0B
 KIND_RANGE_CONFIG_STATE = 0x0C
 KIND_HOP_CONFIG = 0x0D
+KIND_GNSS_REQ = 0x0E
+KIND_GNSS = 0x0F
 KINDS = (KIND_MSG, KIND_STATUS, KIND_HELLO, KIND_INFO, KIND_NODES_REQ, KIND_NODES,
          KIND_RANGE_PING, KIND_RANGE_RESULT, KIND_RANGE_HEARD, KIND_RANGE_POS,
-         KIND_RANGE_CONFIG, KIND_RANGE_CONFIG_STATE, KIND_HOP_CONFIG)
+         KIND_RANGE_CONFIG, KIND_RANGE_CONFIG_STATE, KIND_HOP_CONFIG, KIND_GNSS_REQ, KIND_GNSS)
 
 HOP_DEFAULT = 0xFF   # HOP_CONFIG: setting.ini の値に戻す
 
@@ -168,6 +175,37 @@ def parse_hello(frame: Frame) -> tuple[bytes, int]:
     if len(frame.payload) < 12:
         raise ProtocolError("short hello")
     return frame.payload[:8], struct.unpack("!I", frame.payload[8:12])[0]
+
+
+GNSS_NO_COORD = 0x7FFFFFFF
+_GNSS = struct.Struct("!BiiHBH")
+
+
+def gnss_payload(kind: int, lat: float | None, lon: float | None, acc_m: float | None,
+                 sats: int | None, age_sec: float | None) -> bytes:
+    """GNSS の payload（15 バイト）。"""
+    has = lat is not None and lon is not None
+    return _GNSS.pack(
+        kind,
+        int(round(lat * 1e7)) if has else GNSS_NO_COORD,
+        int(round(lon * 1e7)) if has else GNSS_NO_COORD,
+        0xFFFF if acc_m is None else max(0, min(0xFFFE, int(round(acc_m)))),
+        0xFF if sats is None else max(0, min(0xFE, sats)),
+        0xFFFF if age_sec is None else max(0, min(0xFFFE, int(age_sec))),
+    )
+
+
+def parse_gnss(payload: bytes) -> dict:
+    """テスト・デバッグ用: GNSS の payload を辞書に。"""
+    if len(payload) < _GNSS.size:
+        raise ProtocolError("short gnss")
+    kind, lat, lon, acc, sats, age = _GNSS.unpack(payload[:_GNSS.size])
+    return {"kind": kind,
+            "lat": None if lat == GNSS_NO_COORD else lat / 1e7,
+            "lon": None if lon == GNSS_NO_COORD else lon / 1e7,
+            "acc_m": None if acc == 0xFFFF else acc,
+            "sats": None if sats == 0xFF else sats,
+            "age_sec": None if age == 0xFFFF else age}
 
 
 def parse_hop_config(frame: Frame) -> int | None:
