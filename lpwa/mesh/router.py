@@ -26,7 +26,8 @@ from typing import Callable
 
 from . import packet as P
 from .airtime import lora_airtime, lora_sensitivity
-from .airtime_cap import CAP_MODES, TIER_CONTROL, TIER_DATA, TIER_RELAY, AirtimeLog, tier_of
+from .airtime_cap import (CAP_MODES, TIER_CONTROL, TIER_DATA, TIER_RELAY, USES, AirtimeLog, tier_of,
+                          use_of)
 from .core import Delivery, MessageKey, NodeContext, TimerHandle, TxMeta
 from .identity import CryptoError, Identity
 from .nodedb import NEIGHBOR_TTL_SEC, NodeDB
@@ -124,6 +125,8 @@ class ManagedFloodRouter:
         self.budget_ratio = budget_ratio
         self.data_ratio = data_ratio
         self._airlog = AirtimeLog(airtime_window)
+        # 周りの混み具合（自分が受信した電波の時間、直近 1 分）。メーターの表示用で判定には使わない
+        self._rxlog = AirtimeLog(60.0)
 
         # msg_id = 起動ごとの乱数(上位 16bit) + 連番(下位 16bit)
         self._boot_id = rnd.getrandbits(16)
@@ -221,7 +224,23 @@ class ManagedFloodRouter:
         except P.PacketError:
             self.stats.bad_packet += 1
             return
+        self._on_any(pkt, raw)
         self._on_flood(pkt, raw, rssi)
+
+    def _on_any(self, pkt: P.Packet, raw: bytes) -> None:
+        """どの種類のパケットでも、受けたら呼ぶ（重複のコピーも含む）。記録だけで、ルーティングの判定は変えない。
+
+        - 受信した電波の時間（メーターの「周りの混み具合」）
+        - 生存の確認（docs/research/node_presence_and_airtime_meter.md §2.1 ③）: 直前に送ったノードは
+          電波が直接届いた隣、送信元はそのパケットを出した時点で生きていた
+        """
+        now = self.ctx.now()
+        self._rxlog.add(now, lora_airtime(len(raw) + _E220_OVERHEAD, self.sf, self.bw_hz))
+        hop = pkt.last_hop
+        if hop != self.addr:
+            self.nodedb.saw(hop, now, direct=True)
+        if pkt.src != self.addr and pkt.src != hop:
+            self.nodedb.saw(pkt.src, now, direct=False)
 
     def _on_flood(self, pkt: P.Packet, raw: bytes, rssi: int | None) -> None:
         now = self.ctx.now()
@@ -347,13 +366,53 @@ class ManagedFloodRouter:
                 self._event("airtime_cap_drop", tier=tier, kind=meta.kind, type=pkt.type,
                             src=pkt.src, pkt_msg_id=pkt.msg_id)
                 return False
-        self._airlog.add(now, air)
+        self._airlog.add(now, air, use_of(pkt, self.addr, meta.kind))
         self.ctx.transmit(raw, meta)
         return True
 
     def budget_used(self) -> float:
         """直近 airtime_window 秒（既定 1 時間）の自分の送信時間（秒）。"""
         return self._airlog.used(self.ctx.now())
+
+    def airtime_report(self, msg_len: int = 120) -> dict:
+        """電波の使用量メーターの中身（docs/research/node_presence_and_airtime_meter.md §3.1）。
+
+        送信時間は Semtech の式による計算値（E220 の送信待ち・キャリアセンスの遅れは入らない）。
+        上限（airtime_budget）は仮の値。msg_len は「あと何通」の目安に使う 1 通の長さ（バイト）。
+        """
+        now = self.ctx.now()
+        log = self._airlog
+        budget = self.airtime_budget
+        used = log.used(now)
+        last5 = log.since(now, 300.0)
+        rate = last5 / 300.0                       # 1 秒あたりの送信時間（直近 5 分の速さ）
+        left = max(0.0, budget - used)
+        eta = None
+        if rate > 0:
+            # このペースが続き、1 時間前の送信が窓から抜ける分を考えずに延ばした目安
+            eta = int(left / rate)
+        # 本文 + パケットのヘッダ + 暗号（nonce 12 B + 認証タグ 16 B）+ E220 の外層
+        per_msg = lora_airtime(msg_len + P.HEADER_SIZE + 28 + _E220_OVERHEAD, self.sf, self.bw_hz)
+        bd = log.breakdown(now)
+        r = lambda x: round(x, 2)  # noqa: E731
+        return {
+            "budget": budget, "window": log.window, "used": r(used),
+            "pct": round(100.0 * used / budget, 1) if budget > 0 else None,
+            "mode": self.airtime_cap_mode,
+            "relay_ratio": self.budget_ratio, "data_ratio": self.data_ratio,
+            "left": r(left), "per_msg": round(per_msg, 3),
+            "left_msgs": int(left / per_msg) if per_msg > 0 else None,
+            "recover_10m": r(log.recovering(now, 600.0)),
+            "recover_30m": r(log.recovering(now, 1800.0)),
+            "last_5m": r(last5), "eta_full_sec": eta,
+            "breakdown": {u: r(bd.get(u, 0.0)) for u in USES},
+            "per_min": [r(x) for x in log.per_bin(now, 60.0)],
+            "rx_1m": r(self._rxlog.used(now)),
+            "drops": {"relay": self.stats.cap_drops_relay, "data": self.stats.cap_drops_data,
+                      "control": self.stats.cap_drops_control,
+                      "legacy_relay": getattr(self.stats, "budget_drops", 0)},
+            "sf": self.sf, "bw_hz": self.bw_hz, "provisional": True,
+        }
 
     # ── 種類ごとの処理（False を返したら中継しない） ─────────
     def _on_announce(self, pkt: P.Packet) -> bool:

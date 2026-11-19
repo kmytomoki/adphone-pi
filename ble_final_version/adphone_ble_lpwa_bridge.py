@@ -663,12 +663,17 @@ def _start_mesh() -> threading.Thread:
               "group": mc.group_key is not None, "fingerprint": identity.fingerprint,
               "lora": _lora_info(cp)},
         default_dest=lora_e220_b.TARGET_ADDRESS, range_tester=range_tester,
-        hop_default=ini_hop, save_hop=lambda v: save_hop_override(mc.state_dir, v), gnss=gnss)
+        hop_default=ini_hop, save_hop=lambda v: save_hop_override(mc.state_dir, v), gnss=gnss,
+        msg_dedup=mc.msg_dedup, resend_on_recovery=mc.resend_on_recovery)
     _mesh_node.post(_gateway.start)
     logger.info("[INIT] v2 メッシュ  self=0x%04X  役割=%s  経路=%s  hop_limit=%d%s  指紋=%s  グループ鍵=%s",
                 mc.address, mc.role, mc.routing, mc.hop_limit,
                 "" if mc.hop_limit == ini_hop else "（アプリで変更。setting.ini は {}）".format(ini_hop),
                 identity.fingerprint, "あり" if mc.group_key else "なし")
+    logger.info("[INIT] 重複の排除（msg_dedup）=%s  回復で送り直し（resend_on_recovery）=%s  "
+                "電波の仮の上限 %.0f 秒/時（%s）",
+                "on" if mc.msg_dedup else "off", "on" if mc.resend_on_recovery else "off",
+                mc.airtime_budget, mc.airtime_cap_mode)
     if mc.group_key is None:
         logger.warning("[INIT] group_key_hex が未設定のため、ブロードキャスト（チャット・災害投稿）を送れません")
     thread = threading.Thread(

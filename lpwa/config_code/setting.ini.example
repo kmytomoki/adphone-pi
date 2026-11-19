@@ -32,6 +32,11 @@ state_dir=
 routing=routed
 # [v2] 1 時間の送信時間の上限（秒）。仮の値: E220-900JP の設定と ARIB の区分を確認して決めること
 airtime_budget_sec=360
+# [v2] on: 送り直しでも同じメッセージと分かる ID を付けて送り、受け取った側で重複を捨てる（既定 off）。
+#      すべてのノードを同じ版に更新してから on にすること（古い版は ID を本文として表示してしまう）
+msg_dedup=off
+# [v2] on: 届かなかったメッセージの宛先の電波を聞いたら、送り直しを 0〜30 秒後に前倒しする（既定 off）
+resend_on_recovery=off
 # [v1] 中継前のランダム遅延の上限（ミリ秒）。同時再送による衝突を避ける
 relay_jitter_ms=500
 # 32バイトのAES-256グループ鍵を64桁hexで指定: python3 -c "import os;print(os.urandom(32).hex())"

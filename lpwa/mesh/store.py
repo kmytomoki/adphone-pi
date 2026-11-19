@@ -12,6 +12,11 @@ mesh/store.py  ―  蓄積転送の受信箱と送信箱（SQLite, Phase 5）
     （ST_WAITING）ものは、間隔を延ばしながら保持期間（既定 24 時間）まで送り直す。
     Pi が再起動しても続きから送り直せるよう、状態ごと保存する。
 
+重複の排除（docs/research/routing_revision_proposals.md R2）
+    送信箱の送り直しはメッシュの msg_id が毎回新しくなるので、（送信元, msg_id）では同じ
+    メッセージと分からない。送信元の Pi が付けるメッセージ ID（app_mid, 32bit）を送信箱に残して
+    送り直しでも同じ値を使い、受信箱は（送信元, app_mid）でも重複を捨てる。
+
 どちらも保持期間と件数の上限を超えたら古いものから消す。
 1 つのスレッド（メッシュのループ）からだけ使うこと。
 """
@@ -51,6 +56,10 @@ CREATE INDEX IF NOT EXISTS outbox_mesh ON outbox (mesh_msg_id);
 CREATE INDEX IF NOT EXISTS outbox_state ON outbox (state, next_try_at);
 """
 
+# 後から足した列（古い store.db にも足す）
+_ADDED_COLUMNS = (("inbox", "app_mid", "INTEGER"), ("outbox", "app_mid", "INTEGER"))
+_ADDED_INDEXES = "CREATE INDEX IF NOT EXISTS inbox_app_mid ON inbox (src, app_mid);"
+
 
 @dataclass
 class InboxItem:
@@ -73,6 +82,7 @@ class OutboxItem:
     retries: int
     next_try_at: float | None
     hops: int | None
+    app_mid: int | None = None
 
 
 class Store:
@@ -82,21 +92,32 @@ class Store:
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript(_SCHEMA)
+        for table, col, typ in _ADDED_COLUMNS:
+            have = {r[1] for r in self.db.execute("PRAGMA table_info({})".format(table))}
+            if col not in have:
+                self.db.execute("ALTER TABLE {} ADD COLUMN {} {}".format(table, col, typ))
+        self.db.executescript(_ADDED_INDEXES)
+        self.db.commit()
         self.hold_sec = hold_sec
         self.max_inbox = max_inbox
         self.max_outbox = max_outbox
 
     # ── 受信箱 ──────────────────────────────────────────────
     def add_inbox(self, src: int, dest: int, mesh_msg_id: int, payload: bytes,
-                  now: float) -> int | None:
-        """保存して連番を返す。同じメッセージ（送信元 + msg_id）がすでにあれば None。"""
+                  now: float, app_mid: int | None = None) -> int | None:
+        """保存して連番を返す。同じメッセージ（送信元 + msg_id、または送信元 + app_mid）が
+        すでにあれば None。"""
         # INSERT OR IGNORE だと捨てた分も連番を消費するので、先に確かめる
         if self.db.execute("SELECT 1 FROM inbox WHERE src = ? AND mesh_msg_id = ?",
                            (src, mesh_msg_id)).fetchone():
             return None
+        if app_mid is not None and self.db.execute(
+                "SELECT 1 FROM inbox WHERE src = ? AND app_mid = ?", (src, app_mid)).fetchone():
+            return None
         cur = self.db.execute(
-            "INSERT INTO inbox (src, dest, mesh_msg_id, payload, received_at) VALUES (?, ?, ?, ?, ?)",
-            (src, dest, mesh_msg_id, payload, now))
+            "INSERT INTO inbox (src, dest, mesh_msg_id, payload, received_at, app_mid)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (src, dest, mesh_msg_id, payload, now, app_mid))
         self.db.commit()
         return cur.lastrowid
 
@@ -113,11 +134,11 @@ class Store:
 
     # ── 送信箱 ──────────────────────────────────────────────
     def add_outbox(self, client_id: bytes | None, app_msg_id: int, dest: int, payload: bytes,
-                   now: float) -> int:
+                   now: float, app_mid: int | None = None) -> int:
         cur = self.db.execute(
-            "INSERT INTO outbox (client_id, app_msg_id, dest, payload, created_at, state, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (client_id, app_msg_id, dest, payload, now, B.ST_QUEUED, now))
+            "INSERT INTO outbox (client_id, app_msg_id, dest, payload, created_at, state, updated_at,"
+            " app_mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (client_id, app_msg_id, dest, payload, now, B.ST_QUEUED, now, app_mid))
         self.db.commit()
         return cur.lastrowid
 
@@ -141,6 +162,11 @@ class Store:
         rows = self.db.execute(
             _OUT_SELECT + " WHERE (state = ? AND next_try_at <= ?) OR (state = ? AND mesh_msg_id IS NULL)"
             " ORDER BY id", (B.ST_WAITING, now, B.ST_QUEUED)).fetchall()
+        return [OutboxItem(*r) for r in rows]
+
+    def outbox_waiting(self) -> list[OutboxItem]:
+        """再送待ち（ST_WAITING）のもの全部。"""
+        rows = self.db.execute(_OUT_SELECT + " WHERE state = ? ORDER BY id", (B.ST_WAITING,)).fetchall()
         return [OutboxItem(*r) for r in rows]
 
     def outbox_for_client(self, client_id: bytes, since: float) -> list[OutboxItem]:
@@ -181,4 +207,4 @@ class Store:
 
 
 _OUT_SELECT = ("SELECT id, client_id, app_msg_id, dest, payload, created_at, state, mesh_msg_id,"
-               " retries, next_try_at, hops FROM outbox")
+               " retries, next_try_at, hops, app_mid FROM outbox")

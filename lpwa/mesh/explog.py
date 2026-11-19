@@ -302,8 +302,8 @@ class LoggingStore(Store):
             self._exp_by_row[row_id] = parse_exp_id(row[0]) if row else None
         return self._exp_by_row[row_id]
 
-    def add_outbox(self, client_id, app_msg_id, dest, payload, now) -> int:
-        row_id = super().add_outbox(client_id, app_msg_id, dest, payload, now)
+    def add_outbox(self, client_id, app_msg_id, dest, payload, now, app_mid=None) -> int:
+        row_id = super().add_outbox(client_id, app_msg_id, dest, payload, now, app_mid=app_mid)
         exp = self._exp_by_row[row_id] = parse_exp_id(payload)
         self.explog.outbox("add", row_id, dest=dest, app_msg_id=app_msg_id, len=len(payload),
                            exp_id=list(exp) if exp else None)
@@ -314,8 +314,8 @@ class LoggingStore(Store):
         exp = self._exp_of(row_id)
         self.explog.outbox("update", row_id, exp_id=list(exp) if exp else None, **fields)
 
-    def add_inbox(self, src, dest, mesh_msg_id, payload, now):
-        seq = super().add_inbox(src, dest, mesh_msg_id, payload, now)
+    def add_inbox(self, src, dest, mesh_msg_id, payload, now, app_mid=None):
+        seq = super().add_inbox(src, dest, mesh_msg_id, payload, now, app_mid=app_mid)
         exp = parse_exp_id(payload)
         self.explog.outbox("inbox", None, src=src, dest=dest, mesh_msg_id=mesh_msg_id,
                            inbox_seq=seq, duplicate=seq is None, exp_id=list(exp) if exp else None)
