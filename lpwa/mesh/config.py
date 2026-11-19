@@ -16,23 +16,33 @@ setting.ini [E220-900JP] で使うキー:
     airtime_cap_mode      legacy（既定。上の「中継を控える」だけ。routing=flood では上限なし）/
                           priority（すべての送信に上限をかけ、ACK を最後まで残す。mesh/airtime_cap.py）
     state_dir             鍵ファイルと NodeDB の置き場所（既定: setting.ini と同じ場所の state/）
+
+アプリから変えた設定（いまは hop_limit だけ）は state_dir/overrides.json に残し、起動時に
+apply_overrides() で setting.ini の値より優先する。setting.ini の値に戻すとファイルから消える。
 """
 from __future__ import annotations
 
 import configparser
+import json
+import logging
 import os
 from dataclasses import dataclass
 from typing import Callable
 
+from . import packet as P
 from .airtime_cap import CAP_MODES
 from .identity import ROLES, Identity, load_group_key
 from .nodedb import NodeDB
 from .reliable import ReliableRouter
 from .router import ManagedFloodRouter
 
+log = logging.getLogger("mesh.config")
+
 ROUTING = ("routed", "flood")
 
 SECTION = "E220-900JP"
+
+OVERRIDES_FILE = "overrides.json"
 
 
 @dataclass
@@ -89,6 +99,49 @@ def load_mesh_config(cfg: configparser.ConfigParser, config_path: str) -> MeshCo
         airtime_budget=float(g("airtime_budget_sec", "360")),
         airtime_cap_mode=cap_mode,
     )
+
+
+def _overrides_path(state_dir: str) -> str:
+    return os.path.join(state_dir, OVERRIDES_FILE)
+
+
+def load_overrides(state_dir: str) -> dict:
+    """アプリから変えた設定。ファイルがない・読めないときは空。"""
+    try:
+        with open(_overrides_path(state_dir), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        log.warning("%s を読めない（setting.ini の値を使う）: %s", OVERRIDES_FILE, e)
+        return {}
+
+
+def save_hop_override(state_dir: str, hop_limit: int | None) -> None:
+    """hop_limit を残す。None なら消す（setting.ini の値に戻す）。書き込みは置き換えで行う。"""
+    data = load_overrides(state_dir)
+    if hop_limit is None:
+        data.pop("hop_limit", None)
+    else:
+        data["hop_limit"] = int(hop_limit)
+    os.makedirs(state_dir, exist_ok=True)
+    path = _overrides_path(state_dir)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def apply_overrides(mc: MeshConfig) -> int:
+    """overrides.json の値を mc に反映する（ルーターを作る前に呼ぶ）。setting.ini の hop_limit を返す。"""
+    ini_hop = mc.hop_limit
+    hop = load_overrides(mc.state_dir).get("hop_limit")
+    if isinstance(hop, int) and 0 <= hop <= P.MAX_HOP_LIMIT:
+        mc.hop_limit = hop
+    elif hop is not None:
+        log.warning("%s の hop_limit=%r は使えない（setting.ini の %d を使う）", OVERRIDES_FILE, hop, ini_hop)
+    return ini_hop
 
 
 def make_router_factory(mc: MeshConfig, on_event: Callable[[str, dict], None] | None = None):

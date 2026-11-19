@@ -210,6 +210,47 @@ class GatewayTest(unittest.TestCase):
         again.hello(self.gw[1], since=info["last_seq"])
         self.assertEqual(again.messages(), [])
 
+    def _hop(self, a: int, value: int) -> dict:
+        """スマホ a から HOP_CONFIG を送り、返ってきた INFO を返す。"""
+        p = self.phones[a]
+        p.frames.clear()
+        p.write(self.gw[a], B.Frame(B.KIND_HOP_CONFIG, payload=bytes([value])))
+        infos = [json.loads(f.payload) for f in p.frames if f.kind == B.KIND_INFO]
+        self.assertEqual(len(infos), 1, "変えた後の INFO を 1 回返す")
+        return infos[0]
+
+    def test_hop_config_changes_hop_limit_and_saves(self):
+        saved: list = []
+        gw = self.gw[1]
+        gw.save_hop = saved.append
+        info = self._hop(1, 1)
+        self.assertEqual((info["hop_cfg"], info["hop_limit"], info["hop_limit_default"]), (1, 1, 3))
+        self.assertEqual(self.sim.nodes[1].router.hop_limit, 1)
+        self.assertEqual(saved, [1])
+        # 範囲外は変えず、今の値を返す
+        self.assertEqual(self._hop(1, 8)["hop_limit"], 1)
+        self.assertEqual(saved, [1])
+        # setting.ini の値に戻す → 保存は消す（None）
+        self.assertEqual(self._hop(1, B.HOP_DEFAULT)["hop_limit"], 3)
+        self.assertEqual(self.sim.nodes[1].router.hop_limit, 3)
+        self.assertEqual(saved, [1, None])
+        # setting.ini と同じ値を選んでも保存は消す
+        self._hop(1, 3)
+        self.assertEqual(saved, [1, None, None])
+
+    def test_hop_limit_zero_is_not_relayed(self):
+        """hop_limit=0 にした Pi のブロードキャストは隣（2）までで、その先（3）には届かない。"""
+        self._hop(1, 0)
+        self.phones[1].write(self.gw[1], B.Frame(B.KIND_MSG, 11, dest=B.BROADCAST, payload=b"near"))
+        self._run(60)
+        self.assertEqual([f.payload for f in self.phones[2].messages()], [b"near"])
+        self.assertEqual(self.phones[3].messages(), [])
+        # 1 に戻すと 3 まで届く
+        self._hop(1, 1)
+        self.phones[1].write(self.gw[1], B.Frame(B.KIND_MSG, 12, dest=B.BROADCAST, payload=b"far"))
+        self._run(60)
+        self.assertEqual([f.payload for f in self.phones[3].messages()], [b"far"])
+
     def test_legacy_text_is_sent_to_default_dest(self):
         self.gw[1].default_dest = B.BROADCAST
         self.gw[1].on_ble_write("ADCH|v1|旧アプリ".encode())

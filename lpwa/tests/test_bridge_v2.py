@@ -116,6 +116,30 @@ class MeshConfigTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_mesh_config(_cfg(d, routing="aodv"), os.path.join(d, "setting.ini"))
 
+    def test_hop_override_survives_restart(self):
+        from mesh.config import OVERRIDES_FILE, apply_overrides, save_hop_override
+        with tempfile.TemporaryDirectory() as d:
+            mc = load_mesh_config(_cfg(d), os.path.join(d, "setting.ini"))
+            self.assertEqual(apply_overrides(mc), 3)
+            self.assertEqual(mc.hop_limit, 3, "上書きがなければ setting.ini の値")
+            save_hop_override(d, 5)
+            mc = load_mesh_config(_cfg(d), os.path.join(d, "setting.ini"))
+            self.assertEqual((apply_overrides(mc), mc.hop_limit), (3, 5), "再起動してもアプリで変えた値")
+            save_hop_override(d, None)
+            mc = load_mesh_config(_cfg(d), os.path.join(d, "setting.ini"))
+            self.assertEqual((apply_overrides(mc), mc.hop_limit), (3, 3), "戻したら setting.ini の値")
+            # 範囲外・壊れたファイルは無視して setting.ini の値
+            with open(os.path.join(d, OVERRIDES_FILE), "w") as f:
+                f.write('{"hop_limit": 99}')
+            mc = load_mesh_config(_cfg(d), os.path.join(d, "setting.ini"))
+            apply_overrides(mc)
+            self.assertEqual(mc.hop_limit, 3)
+            with open(os.path.join(d, OVERRIDES_FILE), "w") as f:
+                f.write("{broken")
+            mc = load_mesh_config(_cfg(d), os.path.join(d, "setting.ini"))
+            apply_overrides(mc)
+            self.assertEqual(mc.hop_limit, 3)
+
     def test_bad_role(self):
         with tempfile.TemporaryDirectory() as d, self.assertRaises(ValueError):
             load_mesh_config(_cfg(d, role="KING"), os.path.join(d, "setting.ini"))

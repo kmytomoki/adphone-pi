@@ -8,6 +8,7 @@ mesh/gateway.py  ―  スマホ（BLE）とメッシュのあいだの処理（P
   メッセージ・そのスマホが送ったメッセージの最新の配送状態を返す
 - 届かなかったメッセージは送信箱に残し、間隔を延ばしながら保持期間まで送り直す（蓄積転送）
 - 距離テスト（RANGE_PING / RANGE_POS / RANGE_CONFIG）は range_tester（mesh/rangetest.py）に渡す
+- HOP_CONFIG でこの Pi の中継回数の上限（hop_limit）を変え、save_hop に残す（mesh/config.py の overrides.json）
 
 すべてメッシュのスレッド（RealtimeNode のループ）で動かす。BLE のコールバックからは
 RealtimeNode.post() で渡すこと。スマホへの通知は notify(チャンク) を呼ぶだけで、
@@ -39,13 +40,22 @@ class MeshGateway:
     def __init__(self, ctx: NodeContext, router, store: Store, notify: Callable[[bytes], None],
                  info: dict | None = None, default_dest: int = B.BROADCAST,
                  retry_base: float = 300.0, retry_max: float = 3600.0, history_limit: int = 50,
-                 wall: Callable[[], float] = time.time, range_tester=None):
+                 wall: Callable[[], float] = time.time, range_tester=None,
+                 hop_default: int | None = None,
+                 save_hop: Callable[[int | None], None] | None = None):
         self.ctx = ctx
         self.wall = wall
         self.router = router
         self.store = store
         self.notify = notify
         self.info = dict(info or {})
+        # 中継回数の上限（HOP_CONFIG）。hop_default は setting.ini の値、save_hop は変更を残す先
+        # （None = setting.ini の値に戻した）。save_hop がなければ再起動で setting.ini の値に戻る
+        hop_now = getattr(router, "hop_limit", None)
+        self.hop_default = hop_now if hop_default is None else hop_default
+        self.save_hop = save_hop
+        if hop_now is not None:
+            self.info.update(hop_cfg=1, hop_limit=hop_now, hop_limit_default=self.hop_default)
         self.range_tester = range_tester
         if range_tester is not None:
             self.info["range"] = 2
@@ -91,6 +101,8 @@ class MeshGateway:
             self._on_hello(stream, frame)
         elif frame.kind == B.KIND_NODES_REQ:
             self._send_nodes()
+        elif frame.kind == B.KIND_HOP_CONFIG:
+            self._on_hop_config(frame)
         elif frame.kind in (B.KIND_RANGE_PING, B.KIND_RANGE_POS, B.KIND_RANGE_CONFIG) and self.range_tester is not None:
             self.range_tester.on_ble(frame)
 
@@ -104,13 +116,43 @@ class MeshGateway:
         last = self.store.last_seq()
         if since > last:
             since = 0           # Pi の受信箱が作り直された（または別の Pi の番号）
-        self._send(B.Frame(B.KIND_INFO, src=self.addr,
-                           payload=json.dumps({**self.info, "addr": self.addr, "last_seq": last},
-                                              ensure_ascii=False).encode("utf-8")))
+        self._send_info()
         for item in self.store.inbox_since(since, self.history_limit):
             self._send(B.Frame(B.KIND_MSG, item.seq, item.src, item.dest, item.payload))
         for item in self.store.outbox_for_client(client_id, self.wall() - self.store.hold_sec):
             self._send(B.status_frame(item.app_msg_id, item.state, item.hops))
+
+    def _send_info(self) -> None:
+        payload = {**self.info, "addr": self.addr, "last_seq": self.store.last_seq()}
+        self._send(B.Frame(B.KIND_INFO, src=self.addr,
+                           payload=json.dumps(payload, ensure_ascii=False).encode("utf-8")))
+
+    def _on_hop_config(self, frame: B.Frame) -> None:
+        """中継回数の上限を変える。この Pi が送り出すパケット（つながっているスマホのメッセージ・
+        ANNOUNCE など）にだけ効く。他の Pi が送ったパケットの中継には関係しない。"""
+        if self.hop_default is None:
+            log.warning("[BLE] HOP_CONFIG: このゲートウェイには中継回数の設定がない")
+            return
+        try:
+            want = B.parse_hop_config(frame)
+        except B.ProtocolError as e:
+            log.warning("[BLE] HOP_CONFIG が不正: %s", e)
+            return
+        value = self.hop_default if want is None else want
+        if not 0 <= value <= P.MAX_HOP_LIMIT:
+            log.warning("[BLE] hop_limit %d は範囲外（0〜%d）。変えない", value, P.MAX_HOP_LIMIT)
+            self._send_info()           # 今の値を返す（アプリの表示を戻すため）
+            return
+        old = self.router.hop_limit
+        self.router.hop_limit = value
+        self.info["hop_limit"] = value
+        log.info("[BLE] hop_limit %d → %d（setting.ini の値 %d）", old, value, self.hop_default)
+        if self.save_hop is not None:
+            try:
+                self.save_hop(None if value == self.hop_default else value)
+            except OSError as e:
+                log.error("[BLE] hop_limit を保存できない（再起動で %d に戻る）: %s", self.hop_default, e)
+        self._send_info()
 
     def _send_nodes(self) -> None:
         now = self.ctx.now()

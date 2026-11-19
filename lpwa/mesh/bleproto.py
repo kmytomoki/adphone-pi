@@ -34,6 +34,9 @@ kind:
   RANGE_POS    スマホ→Pi: 自分の座標（PONG に入れる。payload = 緯度 i4 + 経度 i4 + 精度 u2）
   RANGE_CONFIG スマホ→Pi: SF・帯域幅の変更（to = 相手の Pi、自分なら自分だけ。payload = sf 1B + bw_khz 2B。sf=0 は読むだけ）
   RANGE_CONFIG_STATE Pi→スマホ: 切り替えの進み具合（payload = JSON）
+  HOP_CONFIG   スマホ→Pi: つながっている Pi の中継回数の上限（hop_limit）を変える
+               （payload = hop_limit 1B。HOP_DEFAULT は setting.ini の値に戻す）。
+               Pi は変えた後の INFO（hop_limit / hop_limit_default）を全スマホへ返す
 """
 from __future__ import annotations
 
@@ -60,9 +63,12 @@ KIND_RANGE_HEARD = 0x09
 KIND_RANGE_POS = 0x0A
 KIND_RANGE_CONFIG = 0x0B
 KIND_RANGE_CONFIG_STATE = 0x0C
+KIND_HOP_CONFIG = 0x0D
 KINDS = (KIND_MSG, KIND_STATUS, KIND_HELLO, KIND_INFO, KIND_NODES_REQ, KIND_NODES,
          KIND_RANGE_PING, KIND_RANGE_RESULT, KIND_RANGE_HEARD, KIND_RANGE_POS,
-         KIND_RANGE_CONFIG, KIND_RANGE_CONFIG_STATE)
+         KIND_RANGE_CONFIG, KIND_RANGE_CONFIG_STATE, KIND_HOP_CONFIG)
+
+HOP_DEFAULT = 0xFF   # HOP_CONFIG: setting.ini の値に戻す
 
 # 配送状態（STATUS）
 ST_QUEUED = 1       # Pi が受け付けた（宛先の鍵を待っている場合もここ）
@@ -162,3 +168,11 @@ def parse_hello(frame: Frame) -> tuple[bytes, int]:
     if len(frame.payload) < 12:
         raise ProtocolError("short hello")
     return frame.payload[:8], struct.unpack("!I", frame.payload[8:12])[0]
+
+
+def parse_hop_config(frame: Frame) -> int | None:
+    """HOP_CONFIG の hop_limit。None は setting.ini の値に戻す。範囲の確認は呼び出し側で行う。"""
+    if len(frame.payload) < 1:
+        raise ProtocolError("short hop config")
+    v = frame.payload[0]
+    return None if v == HOP_DEFAULT else v

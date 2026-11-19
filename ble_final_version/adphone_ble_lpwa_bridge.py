@@ -617,7 +617,7 @@ def _lora_info(cp) -> dict:
 def _start_mesh() -> threading.Thread:
     global _mesh_node, _gateway, _ble_out
     import os as _os
-    from mesh.config import load_mesh_config, make_router_factory
+    from mesh.config import apply_overrides, load_mesh_config, make_router_factory, save_hop_override
     from mesh.explog import ExpLog, LoggingStore
     from mesh.e220config import E220Config, make_gpio
     from mesh.gateway import MeshGateway
@@ -628,6 +628,7 @@ def _start_mesh() -> threading.Thread:
     cp = lora_e220_b.load_config_parser()
     mc = load_mesh_config(cp, lora_e220_b.CONFIG_PATH)
     mc.address = lora_e220_b.SELF_ADDRESS          # --self-address を反映
+    ini_hop = apply_overrides(mc)                  # アプリから変えた hop_limit（state/overrides.json）を優先
     # 実験用のログ（環境変数 ADREN_EXPLOG_DIR があるときだけ。なければ今までと同じ）
     explog = ExpLog.for_config(mc, lora_e220_b.CONFIG_PATH, "bridge")
     on_event = explog.wrap_event(_mesh_on_event) if explog else _mesh_on_event
@@ -652,11 +653,13 @@ def _start_mesh() -> threading.Thread:
         info={"name": mc.node_name, "routing": mc.routing, "hop_limit": mc.hop_limit,
               "group": mc.group_key is not None, "fingerprint": identity.fingerprint,
               "lora": _lora_info(cp)},
-        default_dest=lora_e220_b.TARGET_ADDRESS, range_tester=range_tester)
+        default_dest=lora_e220_b.TARGET_ADDRESS, range_tester=range_tester,
+        hop_default=ini_hop, save_hop=lambda v: save_hop_override(mc.state_dir, v))
     _mesh_node.post(_gateway.start)
-    logger.info("[INIT] v2 メッシュ  self=0x%04X  役割=%s  経路=%s  hop_limit=%d  指紋=%s  グループ鍵=%s",
-                mc.address, mc.role, mc.routing, mc.hop_limit, identity.fingerprint,
-                "あり" if mc.group_key else "なし")
+    logger.info("[INIT] v2 メッシュ  self=0x%04X  役割=%s  経路=%s  hop_limit=%d%s  指紋=%s  グループ鍵=%s",
+                mc.address, mc.role, mc.routing, mc.hop_limit,
+                "" if mc.hop_limit == ini_hop else "（アプリで変更。setting.ini は {}）".format(ini_hop),
+                identity.fingerprint, "あり" if mc.group_key else "なし")
     if mc.group_key is None:
         logger.warning("[INIT] group_key_hex が未設定のため、ブロードキャスト（チャット・災害投稿）を送れません")
     thread = threading.Thread(
