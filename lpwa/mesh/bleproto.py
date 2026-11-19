@@ -39,7 +39,7 @@ kind:
                Pi は変えた後の INFO（hop_limit / hop_limit_default）を全スマホへ返す
   GNSS_REQ     スマホ→Pi: ノードの GNSS の位置を求める（payload なし）
   GNSS         Pi→スマホ: ノードの位置（payload = 種別 1B + 緯度 i4 + 経度 i4 + 精度 u2 + 衛星数 u1
-               + 経過秒 u2。種別 0=なし / 1=今の測位 / 2=保存した設置位置。緯度・経度は 度×1e7、
+               + 経過秒 u2 + 予約 1B の 15 バイト。種別 0=なし / 1=今の測位 / 2=保存した設置位置。緯度・経度は 度×1e7、
                なしは NO_COORD、精度（m）・経過秒のなしは 0xFFFF、衛星数のなしは 0xFF。mesh/gnss.py）。
                GNSS のある Pi は INFO に gnss=1 を入れ、HELLO・GNSS_REQ のたびと、位置が変わったときに送る
   AIRTIME_REQ  スマホ→Pi: 電波の使用量を求める（payload なし）。メーターの画面を開いているあいだだけ送る
@@ -184,7 +184,8 @@ def parse_hello(frame: Frame) -> tuple[bytes, int]:
 
 
 GNSS_NO_COORD = 0x7FFFFFFF
-_GNSS = struct.Struct("!BiiHBH")
+# 最後の 1 バイトは予約（0）。最初の版のアプリ（3e078b0）は 15 バイト未満の GNSS を捨てるので、15 バイトにそろえる
+_GNSS = struct.Struct("!BiiHBHx")
 
 
 def gnss_payload(kind: int, lat: float | None, lon: float | None, acc_m: float | None,
