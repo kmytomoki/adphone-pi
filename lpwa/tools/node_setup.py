@@ -28,6 +28,7 @@ import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -501,6 +502,7 @@ class Result:
 
 
 SETUP_FIX = "./lpwa.sh setup <番号>"
+NOT_INSTALLED = "登録されていない"
 
 
 class Node:
@@ -699,7 +701,7 @@ class Node:
     def unit_problem(self) -> str:
         rc, unit = self.sys.run("systemctl", "cat", SERVICE)
         if rc != 0:
-            return "登録されていない"
+            return NOT_INSTALLED
         if len(re.findall(r"^ExecStartPre=-?\S*pinctrl set [56] op dl", unit, re.M)) < 2:
             return "起動前に E220 を通常モードにする設定がない（古い版で登録された）"
         if "ExecStart={} -B {}".format(self.paths.venv_py, self.paths.bridge) not in unit:
@@ -725,9 +727,9 @@ class Node:
 
     def check_service(self) -> list[Result]:
         bad = self.unit_problem()
-        if bad:
-            return [Result(NG, "自動起動", bad, SETUP_FIX)]
-        rs = [Result(OK, "自動起動")]
+        rs = [Result(NG, "自動起動", bad, SETUP_FIX) if bad else Result(OK, "自動起動")]
+        if bad == NOT_INSTALLED:
+            return rs
         if not service_active(self.sys):
             rs.append(Result(NG, "サービス", "動いていない", "./lpwa.sh service start のあと ./lpwa.sh service log"))
         elif self.stale():
@@ -744,12 +746,50 @@ class Node:
         for a in sorted(set(re.findall(r"(0x[0-9A-F]{4}) が登録済みと違う鍵", log))):
             rs.append(Result(NG, "鍵の食い違い", "{} が登録済みと違う鍵で名乗っている（番号の重なり・入れ替え）".format(a),
                              "番号が重なっていないか担当者に確かめる"))
-        n = log.count("[LoRa Recv] RSSI")
-        peers = sorted(set(re.findall(r"ピア (0x[0-9A-F]{4})", log)))
-        detail = "直近 20 分に {} 回".format(n) + ("、新しく覚えたノード {}".format("・".join(peers)) if peers else "")
-        rs.append(Result(OK, "電波の受信", detail) if n else
-                  Result(WARN, "電波の受信", "直近 20 分に 0 回", "ほかの Pi の近くで、相手のサービスを再起動して 1 分待つ"))
+        heard, both = parse_traffic(log, self.address())
+        for a, (n, rssi) in sorted(heard.items()):
+            rs.append(Result(OK, "電波の受信", "{} から直接 {} 回（最後 {}）{}".format(
+                "0x{:04X}".format(a), n, "{} dBm".format(rssi) if rssi is not None else "強さ不明",
+                "。相手もこの Pi の電波を受けている" if a in both else "")))
+        if not heard:
+            rs.append(Result(WARN, "電波の受信", "直近 20 分に 0 回",
+                             "ほかの Pi の近くで、相手のサービスを再起動して 1 分待つ"))
         return rs
+
+
+def parse_traffic(log: str, own: int | None) -> tuple[dict[int, tuple[int, int | None]], set[int]]:
+    """受信のログ（lora_e220_b の [LoRa Recv]）から、電波を直接出したノードごとの (回数, 最後の RSSI) と、
+    この Pi の電波を中継したノード（= この Pi の電波も届いている相手）を返す。
+
+    ログにはパケットの先頭 30 バイトがある。形式は mesh/packet.py・mesh/rangetest.py（テストで突き合わせる）。
+    """
+    heard: dict[int, tuple[int, int | None]] = {}
+    both: set[int] = set()
+    rssi: int | None = None
+    for line in log.splitlines():
+        m = re.search(r"\[LoRa Recv\] RSSI: (-?\d+) dBm", line)
+        if m:
+            rssi = int(m.group(1))
+            continue
+        m = re.search(r"\[LoRa Recv\] \d+ bytes: ([0-9a-f]+)", line)
+        if not m:
+            continue
+        got, rssi = rssi, None
+        raw = bytes.fromhex(m.group(1)[:len(m.group(1)) // 2 * 2])
+        src = hop = None
+        if len(raw) >= 14 and raw[0] == 0x02:
+            src, _, _, limit, start, flags, n = struct.unpack("!HHIBBBB", raw[2:14])
+            path = [struct.unpack("!H", raw[i:i + 2])[0] for i in range(14, min(len(raw) - 2, 14 + 3 * n), 3)]
+            i = start - limit - 1 if flags & 0x02 else n - 1      # DIRECT は path が経路そのもの
+            hop = src if i < 0 else (path[i] if i < len(path) else None)
+        elif len(raw) >= 4 and raw[0] == 0x52:                    # 距離テスト（中継しない）
+            src = hop = struct.unpack("!H", raw[2:4])[0]
+        if hop is None or hop == own:
+            continue
+        heard[hop] = (heard.get(hop, (0, None))[0] + 1, got)
+        if src == own:
+            both.add(hop)
+    return heard, both
 
 
 def run_doctor(sysm: System, paths: Paths, radio: bool = True, e220: Result | None = None) -> int:

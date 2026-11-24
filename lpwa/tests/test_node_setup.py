@@ -19,6 +19,8 @@ from unittest import mock
 LPWA = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, LPWA)
 
+from mesh import packet as P  # noqa: E402
+from mesh import rangetest as R  # noqa: E402
 from tools import node_setup as N  # noqa: E402
 
 KEY = "0123456789abcdef" * 4
@@ -31,6 +33,19 @@ ExecStartPre=-/usr/sbin/rfkill unblock bluetooth
 {pin}ExecStart={py} -B {bridge}
 """
 PIN = "ExecStartPre=-/usr/bin/pinctrl set 5 op dl\nExecStartPre=-/usr/bin/pinctrl set 6 op dl\n"
+
+
+def recv_log(pkt: bytes, rssi: int | None = -60) -> str:
+    """lora_e220_b._pop_ready と同じ形の受信ログ。"""
+    return ("[LoRa Recv] RSSI: {} dBm\n".format(rssi) if rssi is not None else "") + \
+        "[LoRa Recv] {} bytes: {}\n".format(len(pkt), pkt.hex()[:60])
+
+
+def flood(src: int, *relays: int) -> bytes:
+    p = P.Packet(P.TYPE_ANNOUNCE, src, P.BROADCAST_ADDR, 1, 3, 3, b"x" * 60)
+    for a in relays:
+        p = p.relayed_by(a, 20)
+    return p.encode()
 
 
 class FakeSerial:
@@ -77,7 +92,7 @@ class FakePi(N.System):
         self.unit: str | None = UNIT.format(pin=PIN, py=paths.venv_py, bridge=paths.bridge)
         self.bt = True
         self.venv = True
-        self.log = "[LoRa Recv] RSSI: -60 dBm\n[MESH] ピア 0x0002 CLIENT pi2\n"
+        self.log = recv_log(flood(2))
         self.other_program = ""
         self.out: list[str] = []
         self.calls: list[tuple] = []
@@ -464,6 +479,34 @@ class DoctorTest(Base):
         self.assertEqual(self.doctor(), N.EXIT_NG)
         self.assertIn("0x0003", self.pi.text)
         self.assertIn("直近 20 分に 0 回", self.pi.text)
+
+    def test_who_was_heard(self):
+        log = recv_log(flood(2), -70) + recv_log(flood(9, 2), -50) + recv_log(flood(4, 2, 3), -80) + recv_log(flood(4, 3), -81)
+        heard, both = N.parse_traffic(log, 4)
+        self.assertEqual(heard, {2: (2, -50), 3: (2, -81)}, "送信元ではなく、電波を出したノードで数える")
+        self.assertEqual(both, {3}, "この Pi（4）の電波を中継したのを直接聞いた相手")
+        direct = P.Packet(P.TYPE_ACK, 9, 4, 1, 1, 2, b"y" * 8, P.FLAG_DIRECT, (3, 5))
+        self.assertEqual(N.parse_traffic(recv_log(direct.encode()), 4)[0], {3: (1, -60)})
+        self.assertEqual(N.parse_traffic(recv_log(P.Packet(P.TYPE_ACK, 9, 4, 1, 2, 2, b"", P.FLAG_DIRECT, (3, 5)).encode()), 4)[0],
+                         {9: (1, -60)})
+        self.assertEqual(N.parse_traffic(recv_log(R.Ping(6, 4, 1, 1, None).encode(), None), 4)[0], {6: (1, None)})
+        self.assertEqual(list(N.parse_traffic(recv_log(flood(1, 2, 3, 5)), 4)[0]), [5], "3 回中継")
+        self.assertEqual(N.parse_traffic("[LoRa Recv] 3 bytes: 02\n[LoRa Recv] 2 bytes: ffff\nほか\n", 4), ({}, set()))
+
+    def test_bidirectional_is_shown(self):
+        self.installed()
+        self.pi.log = recv_log(flood(4, 2), -45)
+        self.doctor()
+        self.assertIn("0x0002 から直接 1 回（最後 -45 dBm）。相手もこの Pi の電波を受けている", self.pi.text)
+
+    def test_old_unit_still_shows_service_and_key(self):
+        self.installed()
+        self.pi.unit = UNIT.format(pin="", py=self.paths.venv_py, bridge=self.paths.bridge)
+        self.pi.active = False
+        os.remove(os.path.join(self.paths.state, "identity.key"))
+        self.doctor()
+        for w in ("古い版で登録", "サービス： 動いていない", "この Pi の鍵： まだない"):
+            self.assertIn(w, self.pi.text)
 
     def test_stale_process(self):
         self.installed()
