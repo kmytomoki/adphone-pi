@@ -1,5 +1,7 @@
 # ラズパイの初回セットアップ手順（メンバー用）
 
+> **今は [setup_guide.md](setup_guide.md)（1 枚）を使う。** このファイルは、`setup` が使えないときの予備と、これまでの記録として残している。
+
 まだ ADREN が入っていない Raspberry Pi 4 を、ノードとして動かすまでの手順です。
 
 - 入れる版: `feature/drill-meter-presence`（f4bac0f）
@@ -180,7 +182,7 @@ nano ~/adren/lpwa/config_code/setting.ini
 grep -E '^(own_address|node_name|sf|bw|own_channel|group_key_id|msg_dedup|resend_on_recovery|port)=' ~/adren/lpwa/config_code/setting.ini
 ```
 
-`own_address`・`node_name` が自分の番号になっていて、`sf=7`・`bw=125`・`own_channel=0`・`group_key_id=0` なら OK です。
+`own_address`・`node_name` が自分の番号になっていて、`sf=9`・`bw=125`・`own_channel=0`・`group_key_id=0` なら OK です。**`sf` が 9 でなければ、nano で `sf=9` に直します**（全台で SF9 を使います）。
 
 グループ鍵が同じかどうかを、次の 8 文字で確かめます。
 
@@ -191,6 +193,8 @@ grep '^group_key_hex=' ~/adren/lpwa/config_code/setting.ini | tr -d '[:space:]' 
 出た 8 文字を担当者に伝え、pi1 と同じか見てもらいます（この 8 文字は鍵ではないので、送ってかまいません）。
 
 ## 7. E220 の設定を確かめる
+
+サービスを登録済みのとき（やり直しのとき）は、先に `~/adren/lpwa/lpwa.sh service stop` で止めます。
 
 設定モードに切り替えます。
 
@@ -213,12 +217,14 @@ pinctrl set 5 op dl && pinctrl set 6 op dl
 | 項目 | 値 |
 |---|---|
 | UART | 9600bps |
-| Air Data Rate | SF 7、BW 125kHz |
+| Air Data Rate | **SF 9**、BW 125kHz（出荷時などで SF 7 のときは、下の手順で書き込みます） |
 | Sub Packet Size | 200bytes |
 | Transmitting Power | 13dBm |
 | CH | 0（920.6MHz） |
 | RSSI Byte | Enable |
 | Transmission Method | Fixed transmission mode |
+
+新しい E220 は、`CH : 15`・`Transparent transmission mode`・`Transmitting Power : Unavailable`・`RSSI Byte : Disable` のような未設定の値になっていることがあります。**チャンネルが違うとまったく通じないので、必ず書き込みます。**
 
 **全部同じなら、手順 8 へ進みます。** 1 つでも違うときは、次の 3 つを順に打って書き込みます。
 
@@ -234,7 +240,7 @@ cd ~/adren/lpwa/config_code && sudo timeout 20 ../../ble_final_version/.venv/bin
 pinctrl set 5 op dl && pinctrl set 6 op dl
 ```
 
-書き込んだら、この手順の最初からもう一度確かめます。20 秒で何も出ずに終わる・エラーになるときは、E220 の配線を確かめてください（最後の表）。
+書き込んだら、この手順の最初からもう一度確かめます。Command Response が空（`[]`）のときは、`sudo poweroff` のあと電源ケーブルを抜き、10 秒待って入れ直してください（`reboot` では E220 の電源が切れません）。それでも空なら、配線を確かめてください（最後の表）。
 
 ## 8. 自動起動に登録する
 
@@ -264,10 +270,10 @@ sudo reboot
 入り直して打ちます。
 
 ```bash
-systemctl is-active adphone-bridge; pinctrl get 5,6
+systemctl is-active adphone-bridge; systemctl cat adphone-bridge | grep pinctrl; pinctrl get 5,6
 ```
 
-`active` と、2 行とも `lo` が出れば OK です。
+`active`、`pinctrl` の行が 2 つ、GPIO が 2 行とも `lo` なら OK です。`pinctrl` の行が出ないときは、古い配布物です。手順 2 からやり直してください。
 
 ## 9. ほかの Pi と話せるか確かめる
 
@@ -300,9 +306,23 @@ hostname; grep -E '^(own_address|node_name|msg_dedup|resend_on_recovery|port)=' 
 | `Failed to register advertisement` | `sudo rfkill unblock bluetooth`、`bluetoothctl power on` のあと `./lpwa.sh service restart` |
 | `グループ鍵=なし`、`group_key_hex が未設定` | setting.ini を pi1 から写せていません。手順 6 |
 | E220 の設定が読めない | 下の配線を確かめる。通常モードに戻す（`pinctrl set 5 op dl && pinctrl set 6 op dl`）のを忘れない |
-| `[LoRa Recv]` がまったく出ない | `pinctrl get 5,6` が 2 行とも `lo` か、E220 の設定（手順 7）、アンテナ、pi1 が動いているか |
+| `[LoRa Send]` は出るのに通じない、`[LoRa Recv]` がまったく出ない | 下の「電波が通じないとき」 |
 | `0x000N が登録済みと違う鍵で名乗っています` | 番号が重なっているか、以前に同じ番号で使った Pi があります。**自分で直さず担当者に連絡** |
 | 全体あてだけ届かない | グループ鍵が違います。手順 6 の 8 文字を比べる |
+
+### 電波が通じないとき
+
+**`[LoRa Send]` は、Pi が E220 に渡した記録です。電波が出た証拠ではありません。** 相手の `[LoRa Recv]` で確かめます。次の順に見てください。
+
+1. **E220 のモード:** `pinctrl get 5,6` の 2 行とも `lo` か。`hi` があると、E220 は普通の電波を送受信しません。手順 4 の `gpio=5,6=op,dl` と、手順 8 の `pinctrl` の 2 行を確かめて、再起動します
+2. **E220 の SF:** 手順 7 の `--list` で、**相手の Pi も同じく** `SF: 9, BW:125kHz`・`CH : 0` か。違うとまったく通じません（エラーは出ません）。違えば手順 7 の 3 つで書き込みます。確かめる前に `~/adren/lpwa/lpwa.sh service stop`、終わったら `service start` を打ちます
+3. **アンテナ、相手の Pi が動いているか**
+
+**アプリの距離テストで SF を変えないでください。** E220 に書き込まれて、電源を切っても残ります（setting.ini は変わりません）。変えてしまったら担当者に知らせてください。
+
+直ったかは、2 台を数 m 離して置き、片方でログを開いたまま、もう片方で `./lpwa.sh service restart` を打って見ます。1 分ほどで `[LoRa Recv]` が出れば、その向きは通っています。逆向きも確かめてください。
+
+### 配線
 
 E220 の配線（Pi 4。HAT を使っているときは、HAT の取り付けを確かめる）:
 
