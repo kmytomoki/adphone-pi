@@ -4,6 +4,8 @@
 #
 #  使い方:
 #    chmod +x lpwa.sh                              # 初回のみ
+#    ./lpwa.sh doctor                              # この Pi を調べる（何も変えない）
+#    ./lpwa.sh setup 7                             # pi7 として、足りないところだけ直す
 #    ./lpwa.sh status                              # 現在の setting.ini の設定を表示
 #    ./lpwa.sh config --own 1                      # アドレスを設定して E220 に書き込む
 #    ./lpwa.sh bridge                              # BLE-LPWA ブリッジ起動（v2 メッシュ）
@@ -119,6 +121,12 @@ with open('$SETTING_INI', 'w') as f:
 " "$1" "$2"
 }
 
+# ── 診断とセットアップ（tools/node_setup.py。root が要る） ───────
+case "${1:-}" in
+    doctor|setup)
+        exec sudo python3 -B "$SCRIPT_DIR/tools/node_setup.py" "$@" ;;
+esac
+
 # ── 引数パース ───────────────────────────────────────────────
 SUBCOMMAND=""
 SERVICE_ACTION="status"  # service サブコマンドのアクション（デフォルト: status）
@@ -146,12 +154,12 @@ while [[ $# -gt 0 ]]; do
             sed -n '2,20p' "$0" | sed 's/^#  *//'
             exit 0 ;;
         *)
-            error "不明な引数: $1\n使い方: $0 {status|config|bridge|service|test|receive|send} [オプション]" ;;
+            error "不明な引数: $1\n使い方: $0 {doctor|setup|status|config|bridge|service|test|receive|send} [オプション]" ;;
     esac
 done
 
 [[ -z "$SUBCOMMAND" ]] && {
-    echo "使い方: $0 {status|config|bridge|service|test|receive|send} [--own ADDR] [--target ADDR] [--port PATH]"
+    echo "使い方: $0 {doctor|setup|status|config|bridge|service|test|receive|send} [--own ADDR] [--target ADDR] [--port PATH]"
     exit 1
 }
 

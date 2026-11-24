@@ -1,2 +1,4 @@
 # シェルスクリプトは常に LF（Windows で取り出しても Raspberry Pi の bash で動くように）
 *.sh text eol=lf
+# 配布物（git archive）を作るときに、版の番号が入る（./lpwa.sh doctor が表示する）
+lpwa/VERSION export-subst text eol=lf
