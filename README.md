@@ -128,6 +128,9 @@ LoRa は誰でも受信できる。かつ帯域が細くパケット長も限ら
 
 ## セットアップ
 
+新しいラズパイをノードにする手順（OS の設定・配布物の作り方・自動起動・ラズパイ同士の通信テスト・つまずいたところ）は
+[docs/setup_raspberry_pi.md](docs/setup_raspberry_pi.md) にまとめている。以下は概要。
+
 ### 必要なもの
 
 - Raspberry Pi 4B（Raspberry Pi OS 64-bit / Python 3.11）

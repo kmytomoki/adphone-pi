@@ -51,6 +51,21 @@ CONFIG_DIR="$SCRIPT_DIR/config_code"
 OP_DIR="$SCRIPT_DIR/operation_code"
 SETTING_INI="$CONFIG_DIR/setting.ini"
 
+# ── E220 の動作モード（M0 = GPIO5, M1 = GPIO6） ────────────────
+# 通常モード = M0/M1 とも Low、設定モード = 両方 High。
+# GPIO6 は起動直後にプルアップで High なので、送受信の前に必ず通常モードにする。
+# Raspberry Pi OS（Bookworm 以降）の pinctrl を使う。ない古い OS では wiringpi 版の mode0.py / mode3.py。
+e220_mode() {   # $1 = normal | config
+    local level=dl script=mode0.py
+    if [[ "$1" == "config" ]]; then level=dh; script=mode3.py; fi
+    if command -v pinctrl >/dev/null 2>&1; then
+        pinctrl set 5 op "$level" && pinctrl set 6 op "$level" || return 1
+    else
+        python3 "$CONFIG_DIR/$script" || return 1
+    fi
+    sleep 0.5   # E220 がモードを切り替え終わるのを待つ
+}
+
 # ── ブリッジ本体の場所 ─────────────────────────────────────
 # リポジトリ構成: Raspberry/ble_final_version/、Pi 上の配置: ~/work/ble/（このスクリプトは ~/work/lpwa/sample_code/）
 find_bridge_dir() {
@@ -202,13 +217,20 @@ case "$SUBCOMMAND" in
 
         cd "$CONFIG_DIR" || error "config_code/ が見つかりません: $CONFIG_DIR"
 
-        info "mode3.py を実行中 (E220 を設定モードに切り替え)..."
-        python3 mode3.py || error "mode3.py の実行に失敗しました"
-        success "mode3.py 完了"
+        info "E220 を設定モードに切り替え中 (M0/M1 = High)..."
+        e220_mode config || error "設定モードに切り替えられません（pinctrl / mode3.py）"
 
         info "config_cui.py --apply を実行中 ($PORT)..."
-        python3 config_cui.py "$PORT" --apply || error "config_cui.py の実行に失敗しました"
+        if ! python3 config_cui.py "$PORT" --apply; then
+            e220_mode normal
+            error "config_cui.py の実行に失敗しました（E220 は通常モードに戻しました）"
+        fi
         success "設定 Apply 完了"
+        info "書き込んだ設定:"
+        python3 config_cui.py "$PORT" --list | sed -n '/現在の設定一覧/,$p' || true
+
+        e220_mode normal || error "通常モードに戻せません。M0/M1（GPIO5/6）を確認してください"
+        success "E220 を通常モードに戻しました"
         ;;
 
     receive)
@@ -218,9 +240,7 @@ case "$SUBCOMMAND" in
 
         cd "$OP_DIR" || error "operation_code/ が見つかりません: $OP_DIR"
 
-        info "mode0.py を実行中 (通常モードに切り替え)..."
-        python3 mode0.py || error "mode0.py の実行に失敗しました"
-        success "mode0.py 完了"
+        e220_mode normal || error "E220 を通常モードに切り替えられません（pinctrl / mode0.py）"
 
         info "receive.py を起動中 ($PORT --rssi)..."
         python3 receive.py "$PORT" --rssi
@@ -239,9 +259,7 @@ case "$SUBCOMMAND" in
 
         cd "$OP_DIR" || error "operation_code/ が見つかりません: $OP_DIR"
 
-        info "mode0.py を実行中 (通常モードに切り替え)..."
-        python3 mode0.py || error "mode0.py の実行に失敗しました"
-        success "mode0.py 完了"
+        e220_mode normal || error "E220 を通常モードに切り替えられません（pinctrl / mode0.py）"
 
         info "send.py を起動中 ($PORT, target=$SEND_TARGET)..."
         python3 send.py "$PORT" -f --target_address "$SEND_TARGET" --target_channel 0 < ascii_data.txt
@@ -276,9 +294,9 @@ case "$SUBCOMMAND" in
         fi
 
         # E220 を通常モードに切り替え
-        info "mode0.py を実行中 (E220 を通常モードに切り替え)..."
-        python3 "$SCRIPT_DIR/config_code/mode0.py" 2>/dev/null || \
-            warn "mode0.py スキップ (wiringpi 未インストールの場合は無視してください)"
+        info "E220 を通常モードに切り替え中 (M0/M1 = Low)..."
+        e220_mode normal 2>/dev/null || \
+            warn "E220 を通常モードにできませんでした。/boot/firmware/config.txt の gpio=5,6=op,dl を確認してください"
 
         # setting.ini の値を読み、CLI 引数で上書き（常にブリッジスクリプトへ渡す）
         EFF_OWN="${OWN_ADDRESS:-$(ini_get own_address 0)}"
@@ -336,9 +354,9 @@ case "$SUBCOMMAND" in
         [[ ${#PEER_ADDRS[@]} -gt 0 ]] && info "鍵交換相手: ${PEER_ADDRS[*]}"
 
         # E220 を通常モードに切り替え
-        info "mode0.py を実行中 (E220 を通常モードに切り替え)..."
-        python3 "$SCRIPT_DIR/config_code/mode0.py" 2>/dev/null || \
-            warn "mode0.py スキップ (wiringpi 未インストールの場合は無視してください)"
+        info "E220 を通常モードに切り替え中 (M0/M1 = Low)..."
+        e220_mode normal 2>/dev/null || \
+            warn "E220 を通常モードにできませんでした。/boot/firmware/config.txt の gpio=5,6=op,dl を確認してください"
 
         MESH_ARGS=""
         for P in "${PEER_ADDRS[@]}"; do
@@ -557,6 +575,9 @@ WorkingDirectory=$SCRIPT_DIR
 Environment=PYTHONUNBUFFERED=1
 # Bluetooth がソフトウェアでブロックされていると BLE の広告を登録できない（先頭の - は失敗しても続ける）
 ExecStartPre=-/usr/sbin/rfkill unblock bluetooth
+# E220 を通常モードにする（M0 = GPIO5, M1 = GPIO6 を Low）。GPIO6 は起動直後にプルアップで High のため
+ExecStartPre=-/usr/bin/pinctrl set 5 op dl
+ExecStartPre=-/usr/bin/pinctrl set 6 op dl
 ExecStart=$VENV_PY -B $BRIDGE
 Restart=on-failure
 RestartSec=10
