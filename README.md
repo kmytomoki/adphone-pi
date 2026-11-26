@@ -59,7 +59,7 @@ pi1_bridge.py                      # 旧: ブリッジのプロトタイプ
 
 `ble_final_version/adphone_ble_lpwa_bridge.py`
 
-`bless`（BlueZ / DBus バックエンド）で Pi を BLE ペリフェラル化し、`"Adphone"` として広告する。
+`bless`（BlueZ / DBus バックエンド）で Pi を BLE ペリフェラル化し、`"Adphone-<node_name>"`（例: `Adphone-pi4`）として広告する。
 
 - Android / iOS の Central から**複数同時接続**を受け付ける
 - スマホとは **BLE プロトコル v2**（`lpwa/mesh/bleproto.py`、アプリ側は `lib/bleProtocol.ts`）でやり取りする。

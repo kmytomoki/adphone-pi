@@ -1,7 +1,7 @@
 # Raspberry Pi セットアップ手順（BLE-LPWA ブリッジ v2）
 
 新しい Raspberry Pi を、スマホ（BLE）と LoRa（E220-900JP）をつなぐノードにするまでの手順。
-電源を入れるだけでブリッジが起動し、スマホから「Adphone」として接続できる状態にする。
+電源を入れるだけでブリッジが起動し、スマホから「Adphone-<node_name>」（例: Adphone-pi1）として接続できる状態にする。
 
 - 対象のプログラム: ブランチ `feature/routing-phase1`（[PR #1](https://github.com/kmytomoki/adphone-pi/pull/1)）
 - 設計: [ROUTING_PLAN.md](../ROUTING_PLAN.md)
@@ -176,7 +176,7 @@ nano ~/adren/lpwa/config_code/setting.ini
 | キー | 値 | 備考 |
 |---|---|---|
 | `own_address` | ノードごとに別の番号（1, 2, 3…） | 全台が同じだと互いのメッセージを重複として捨てる |
-| `node_name` | 任意（例 `避難所A`） | UTF-8 で 16 バイトまで。スマホのノード一覧に出る |
+| `node_name` | 任意（例 `避難所A`） | UTF-8 で 16 バイトまで。スマホのノード一覧と、ノードを探す画面（BLE の広告名）に出る |
 | `role` | `CLIENT`（既定）/ `ROUTER` / `CLIENT_MUTE` | 見通しのよい固定局は `ROUTER` |
 
 ### 全台で同じにする値
@@ -235,11 +235,11 @@ systemd のサービス `adphone-bridge` を登録し、その場で起動する
 
    ```
    [INIT] v2 メッシュ  self=0x0001  役割=CLIENT  経路=routed  …  グループ鍵=あり
-   BLEサーバー起動: name=Adphone
+   BLEサーバー起動: name=Adphone-pi1
    LPWA統合モード (v2 メッシュ) で起動
    [LoRa Send] 144 bytes …      ← 起動時の ANNOUNCE（公開鍵の通知）
    ```
-3. スマホのアプリの BLE テスト画面でスキャンし「Adphone」に接続できること
+3. スマホのアプリの BLE テスト画面でスキャンし「ADRENノード pi1」に接続できること
    （ログに `[CONNECT]`・`接続台数通知: 1 台`、アプリに「中継局 1 — 経路: routed / グループ鍵: あり」）
 4. LPWA チャットで送ると、メッセージの下に「送信しました」
 

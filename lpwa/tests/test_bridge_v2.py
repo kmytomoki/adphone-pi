@@ -152,6 +152,32 @@ class MeshConfigTest(unittest.TestCase):
             self.assertEqual(first.ed_pub, again.ed_pub)
 
 
+class BleNameTest(unittest.TestCase):
+    """スマホは広告名 "Adphone-<名前>" でノードを見分ける（アプリの lib/bleProtocol.ts nodeNameFromBle）。"""
+
+    def _name(self, address: int = 4, **kw) -> str:
+        bridge = phase1._load_bridge()
+        radio = bridge.lora_e220_b
+        saved = radio.load_config_parser, radio.SELF_ADDRESS
+        radio.load_config_parser, radio.SELF_ADDRESS = (lambda *a: _cfg("", **kw)), address
+        try:
+            return bridge._ble_name()
+        finally:
+            radio.load_config_parser, radio.SELF_ADDRESS = saved
+
+    def test_node_name(self):
+        self.assertEqual(self._name(node_name="pi4"), "Adphone-pi4")
+        self.assertEqual(self._name(node_name="避難所A"), "Adphone-避難所A")
+
+    def test_address_when_no_name(self):
+        self.assertEqual(self._name(node_name=" ", address=7), "Adphone-7")
+
+    def test_long_name_is_cut_at_a_character(self):
+        name = self._name(node_name="名護漁港前交差点")     # 24 バイト
+        self.assertEqual(name, "Adphone-名護漁港前")          # 16 バイト目は文字の途中なので 15 バイトまで
+        self.assertLessEqual(len(name.encode("utf-8")), 29)   # スキャン応答 31 バイト − 見出し 2
+
+
 class BridgeV2Test(unittest.TestCase):
     def test_ble_roundtrip_over_mesh(self):
         bridge = phase1._load_bridge()

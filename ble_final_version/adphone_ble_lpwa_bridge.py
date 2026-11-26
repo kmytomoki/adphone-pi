@@ -12,7 +12,8 @@ adphone_ble_lpwa_bridge.py — Raspberry Pi 4 BLEサーバー
         sudo ./ble_reset.sh
 
 動作概要:
-    - BLE Peripheral として "Adphone" という名前で広告
+    - BLE Peripheral として "Adphone-<node_name>"（例: Adphone-pi4）という名前で広告
+      （スマホは接続する前にどのノードか分かる。node_name が空なら番号 = 自ノードアドレス）
     - Android(Central) からの接続を複数同時受け付け
     - TX_CHAR_UUID への Write を受信 → 全接続クライアントへ RX_CHAR_UUID でエコーバック
     - 接続・切断のたびに META_CHAR_UUID へ接続台数(1バイト)を Notify
@@ -147,6 +148,21 @@ def _load_bridge_config() -> "tuple[int, int]":
 
 
 _DEFAULT_TTL, _ANNOUNCE_INTERVAL_SEC = _load_bridge_config()
+
+
+# ─── BLE の広告名 ─────────────────────────────────────────────────────────────
+# スマホ（lib/ble2.ts）は "Adphone" を含む名前を ADREN ノードとみなし、"Adphone-" の後ろをノード名として表示する
+_BLE_NAME_PREFIX = "Adphone"
+_NODE_NAME_MAX = 16   # ANNOUNCE の名前（mesh/identity.py）と同じ。スキャン応答 31 バイトに収まる
+
+
+def _ble_name() -> str:
+    """広告する名前: Adphone-<node_name>。node_name が空なら番号（自ノードアドレス）を使う。"""
+    cfg = lora_e220_b.load_config_parser()
+    name = cfg.get(lora_e220_b.CONFIG_SECTION, "node_name", fallback="").strip()
+    # 長すぎるときは UTF-8 の文字の途中で切らないようにする（不正な UTF-8 は D-Bus が受け付けない）
+    name = name.encode("utf-8")[:_NODE_NAME_MAX].decode("utf-8", errors="ignore").strip()
+    return "{}-{}".format(_BLE_NAME_PREFIX, name or lora_e220_b.SELF_ADDRESS)
 
 
 # ─── BlueZ から BLE (LE) 接続数を非同期で取得 ────────────────────────────────
@@ -734,7 +750,8 @@ async def main() -> None:
     else:
         logger.info("[INIT] 平文モード (v1)  self=0x%04X", lora_e220_b.SELF_ADDRESS)
 
-    server = BlessServer(name="Adphone")
+    ble_name = _ble_name()
+    server = BlessServer(name=ble_name)
     server.read_request_func = read_request
     server.write_request_func = write_request
 
@@ -790,7 +807,7 @@ async def main() -> None:
             await asyncio.get_running_loop().run_in_executor(None, mesh_thread.join, 2)
         raise SystemExit(1)
     await asyncio.sleep(1)
-    logger.info("BLEサーバー起動: name=Adphone  service=%s", SERVICE_UUID)
+    logger.info("BLEサーバー起動: name=%s  service=%s", ble_name, SERVICE_UUID)
     logger.info("Android からの接続待機中... (Ctrl+C で停止)")
 
     poll_task = asyncio.create_task(_poll_connections())

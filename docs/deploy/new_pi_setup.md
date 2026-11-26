@@ -257,7 +257,7 @@ cd ~/adren/lpwa && ./lpwa.sh service log
 次が出れば起動しています（Ctrl+C で表示だけ終わります。サービスは動き続けます）。
 
 - [ ] `[INIT] v2 メッシュ  self=0x000N …  グループ鍵=あり`（pi10 は `0x000A`）
-- [ ] `BLEサーバー起動: name=Adphone`
+- [ ] `BLEサーバー起動: name=Adphone-piN`
 - [ ] `[LoRa Send] …`（1 分ほどの間に出る）
 - [ ] L76K がある Pi だけ: `[GNSS] … を開いた`
 
