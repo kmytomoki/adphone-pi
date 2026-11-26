@@ -133,6 +133,19 @@ class ReliableOnSimTest(unittest.TestCase):
         self.assertEqual(r.stats.direct_sent, direct_before + 1)
         self.assertEqual(rec2.tx_count, 8)
 
+    def test_ten_hops_on_a_line_of_eleven(self):
+        # 一本の紐のように 11 台を並べる。1 回目はフラッディングで届いて ACK が戻り、2 回目は経路に沿う
+        p = _ideal()
+        sim = self._sim(line(11, p.nominal_range_m(margin_db=8.0)), hop_limit=10)
+        for src, dest in ((1, 11), (11, 1)):
+            key, rec = self._send(sim, src, dest, wait=300.0)
+            self.assertIn(dest, rec.receivers)
+            self.assertIn(key.msg_id, [e["msg_id"] for e in self._delivered_events(src)])
+        self.assertEqual(sim.nodes[1].router.route_for(11), tuple(range(2, 11)))
+        key, rec = self._send(sim, 1, 11, wait=300.0)
+        self.assertIn(11, rec.receivers)
+        self.assertIn(key.msg_id, [e["msg_id"] for e in self._delivered_events(1)])
+
     def test_switches_route_when_relay_dies(self):
         p = _ideal()
         # 2 行 3 列の格子: 1-2-3 / 4-5-6（縦と横がつながる。斜めは弱い）

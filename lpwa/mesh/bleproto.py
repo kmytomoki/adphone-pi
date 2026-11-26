@@ -36,7 +36,8 @@ kind:
   RANGE_CONFIG_STATE Pi→スマホ: 切り替えの進み具合（payload = JSON）
   HOP_CONFIG   スマホ→Pi: つながっている Pi の中継回数の上限（hop_limit）を変える
                （payload = hop_limit 1B。HOP_DEFAULT は setting.ini の値に戻す）。
-               Pi は変えた後の INFO（hop_limit / hop_limit_default）を全スマホへ返す
+               Pi は変えた後の INFO（hop_limit / hop_limit_default）を全スマホへ返す。
+               INFO の hop_max は選べる上限（ない古い Pi は 7）
   GNSS_REQ     スマホ→Pi: ノードの GNSS の位置を求める（payload なし）
   GNSS         Pi→スマホ: ノードの位置（payload = 種別 1B + 緯度 i4 + 経度 i4 + 精度 u2 + 衛星数 u1
                + 経過秒 u2 + 予約 1B の 15 バイト。種別 0=なし / 1=今の測位 / 2=保存した設置位置。緯度・経度は 度×1e7、

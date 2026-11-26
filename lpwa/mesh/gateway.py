@@ -92,7 +92,9 @@ class MeshGateway:
         self.hop_default = hop_now if hop_default is None else hop_default
         self.save_hop = save_hop
         if hop_now is not None:
-            self.info.update(hop_cfg=1, hop_limit=hop_now, hop_limit_default=self.hop_default)
+            # hop_max: アプリが選ばせる上限（古い版の Pi は送らないので、アプリは 7 とみなす）
+            self.info.update(hop_cfg=1, hop_limit=hop_now, hop_limit_default=self.hop_default,
+                             hop_max=P.MAX_HOP_LIMIT)
         # ノードの GNSS（mesh/gnss.py の GnssReader / GnssState。snapshot() を持つもの）
         self.gnss = gnss
         self._gnss_last_key = None

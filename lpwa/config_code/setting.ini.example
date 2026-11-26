@@ -20,7 +20,8 @@ encryption_key=0
 announce_wait_sec=10
 # 定期 ANNOUNCE の間隔（秒）。v1 ブリッジは最小 30
 announce_interval_sec=900
-# [v2] 中継回数の上限（3 = 最大 4 ホップ先まで届く。最大 7）
+# [v2] 中継回数の上限（3 = 最大 4 ホップ先まで届く。最大 10）。
+#      8 以上は、すべてのノードを 2026-11-27 以降の版にしてから（古い版は中継せずに捨てる）
 hop_limit=3
 # [v2] CLIENT / ROUTER（見通しのよい固定局。必ず早く中継）/ CLIENT_MUTE（中継しない）
 role=CLIENT
