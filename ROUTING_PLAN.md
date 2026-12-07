@@ -437,6 +437,7 @@ Raspberry/
 当初案の `Raspberry/mesh/`・`Raspberry/radio/` から変更した。Pi 上の配置（`~/work/ble/` と `~/work/lpwa/sample_code/`）にそのまま載せられるようにするため。
 
 `lpwa/adhoc.py` / `adhoc_crypto.py` / `node_mesh.py` は Phase 3 の完了後に削除するか、`legacy/` に移す。
+→ 2026-12 に削除した（ブリッジの `--legacy` も外した）。いまの構成は [docs/routing_current.md](docs/routing_current.md)。
 
 ---
 

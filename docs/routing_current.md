@@ -187,18 +187,24 @@ Pi どうし（LoRa / E220-900JP）とスマホ⇔Pi（BLE）で、メッセー�
 
 ---
 
-## 7. 本番では使っていないコード
+## 7. 削除した旧コード
 
-ブリッジは既定で `lpwa/mesh/`（v2）を使う。次は残っているが本番の経路には乗らない。
+2026-12 に、本番の経路に乗らない旧コードを削除した。履歴は 37b4e46 までに残っている。
 
-| ファイル | 何か |
+| 削除したもの | 何だったか |
 |---|---|
-| `lpwa/adhoc.py`・`lpwa/adhoc_crypto.py` | v1（TTL つきの無条件フラッディング）。ブリッジに `--legacy` を付けたときだけ使う |
-| `lpwa/mesh/flood_v1.py` | v1 をシミュレータで比べるための移植 |
-| `lpwa/node_mesh.py` | v1 の対話 CLI（`lpwa.sh mesh --legacy`）。v2 は `lpwa/mesh_node.py` |
-| `lpwa/node_a.py`・`lpwa/node_b.py`・`lpwa/rpi1_relay.py`・`pi1_bridge.py` | 初期の送受信・中継の試作 |
-| `lpwa/ble/adphone_ble_lpwa_bridge.py` | 旧ブリッジ。本番は `ble_final_version/` |
-| setting.ini の `ttl` | v1 の設定。v2 は `hop_limit` を使う |
+| `lpwa/adhoc.py`・`lpwa/adhoc_crypto.py`、ブリッジの `--legacy` | v1（TTL つきの無条件フラッディング） |
+| `lpwa/node_mesh.py` | v1 の対話 CLI。v2 は `lpwa/mesh_node.py` |
+| `lpwa/node_a.py`・`lpwa/node_b.py`・`lpwa/rpi1_relay.py`・`lpwa/lora_e220_a.py`・`lpwa/setup_raspi4B.sh`・`lpwa/setup_raspi5.sh`・`pi1_bridge.py` | 初期の送受信・中継の試作とそのセットアップ |
+| `lpwa/ble/adphone_ble_lpwa_bridge.py`・`adphone_ble_server.py`・`adphone_ble_server_bluezero.py` | 旧ブリッジ・旧 BLE サーバー。本番は `ble_final_version/` |
+| setting.ini の `ttl`・`announce_wait_sec`・`relay_jitter_ms`（設定例から） | v1 の設定。v2 は `hop_limit` を使う。古い setting.ini に残っていても無視される |
+
+ブリッジは古い起動コマンドの `--ttl` / `--crypto` / `--peer` を受け付けて無視する（警告だけ出す）。`--legacy` はエラーで止まる。
+
+残したもの:
+
+- `lpwa/mesh/flood_v1.py`: v1 をシミュレータで比べるためのベースライン（研究の比較に使う）
+- `lpwa/operation_code/`: E220 の生の送受信（`./lpwa.sh send` / `receive`）。ルーティングとは関係ないデバッグ用
 
 [ROUTING_PLAN.md](../ROUTING_PLAN.md) §0「現状の課題」の表は 2026-10-01 時点のもの。
 ユニキャストのフラッディング・ACK なし・鍵の揮発・msg_id の重複などは、この文書の時点では解消している。
