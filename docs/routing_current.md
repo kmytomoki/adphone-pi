@@ -3,6 +3,7 @@
 Pi どうし（LoRa / E220-900JP）とスマホ⇔Pi（BLE）で、メッセージがどう届くかをまとめる。
 設計の経緯と今後の計画は [ROUTING_PLAN.md](../ROUTING_PLAN.md)、修正案は
 [research/routing_revision_proposals.md](research/routing_revision_proposals.md) を見ること。
+どの方式を参考にしたかは [§8](#8-参考にしたもの) にまとめた。
 
 基準にしたコード: 実証機に配った **`feature/drill-meter-presence`（cefaa03、配布物 adren-pi-2026-11-27.tar.gz）**。
 `feature/node-gnss` との違いは [§6](#6-ブランチの状況) を参照。
@@ -208,3 +209,58 @@ Pi どうし（LoRa / E220-900JP）とスマホ⇔Pi（BLE）で、メッセー�
 
 [ROUTING_PLAN.md](../ROUTING_PLAN.md) §0「現状の課題」の表は 2026-10-01 時点のもの。
 ユニキャストのフラッディング・ACK なし・鍵の揮発・msg_id の重複などは、この文書の時点では解消している。
+
+---
+
+## 8. 参考にしたもの
+
+設計の方針は「E220-900JP を使い続け、既存の LoRa メッシュ（Meshtastic・MeshCore）のアルゴリズムを移植して自前で実装する」
+（[ROUTING_PLAN.md](../ROUTING_PLAN.md) 冒頭）。コードをそのまま取り込んだものはなく、考え方を E220（UART 経由で受信が遅れて分かる）に合わせて作り直している。
+
+### 8.1 機能ごとの手本
+
+| この文書の機能 | 手本 | 取り入れたこと | ADREN で変えたこと |
+|---|---|---|---|
+| 管理型フラッディング（§3） | Meshtastic [1] | 弱い電波で受けたノードほど早く中継し、待っている間に同じパケットの中継を聞いたら取りやめる | 待ち時間の単位を「UART 送信 + 電波 + UART 受信」の 1 パケット分にし、窓を隣ノードの数に比例させた。値はシミュレータで決めた（ROUTING_PLAN.md §3.1・Phase 3） |
+| `hop_limit` / `hop_start` | Meshtastic [1] | 残りの中継回数と送信時の値を両方持ち、何ホップ通ったかを分かるようにする | 上限を 7 → 10 に（2026-11-27） |
+| ノードの役割 ROUTER / CLIENT / CLIENT_MUTE | Meshtastic [1]・MeshCore [3] | 固定局を優先して中継させる、中継しない端末を作る | 隣に ROUTER がいる CLIENT は ROUTER の窓の後ろで待つ |
+| 全体あての暗黙の ACK（§2.1） | Meshtastic [1] | 隣が中継するのを聞けたら「届いた」とみなす | 聞こえなければ 1 回だけ送り直す |
+| 経路学習と DIRECT 送信（§2.2） | MeshCore [3] | 初回はフラッディングし、宛先が通ってきた経路を ACK で返し、以後はその経路だけで送る | 経路を 1 本覚えるのではなく、リンク品質の表から毎回最小コスト経路を求める（ROUTING_PLAN.md §3.2「実装での変更」） |
+| リンクのコスト（§2.2 の表） | ETX [5]（考え方のみ） | 「1 回で届く見込みが低いリンクほど高くつく」コストの和で経路を選ぶ | 再送回数は測らず、受信時の電波の余裕（dB）を 4 段階のコストに置き換えた。段階の値は自前 |
+| 区間ごとの再送（立ち聞き） | Meshtastic [1] | E220 は受信したかを返さないので、次のノードがさらに転送するのを聞いて届いたと判断する | 前の区間が聞き逃して送り直してきたときは転送し直さず、HOP_ACK だけ返す |
+| 蓄積転送（§4） | MeshCore Room Server [3]・Meshtastic Store & Forward [2] | 届かなかった・不在だった相手あての分を中継機が持っておく | Pi の送信箱・受信箱（SQLite）に持ち、スマホの再接続（HELLO）で取りこぼしを渡す |
+| 鍵とアドレスの結びつき（§2.3） | Reticulum [4]（考え方のみ） | 身元（公開鍵）とアドレスを結びつけ、署名つきで名乗る | Reticulum そのものは使わない（E220 は RNode として使えないため）。鍵は最初に受け取ったものに固定する（TOFU） |
+
+採らなかったもの:
+
+- Reticulum への全面移行（E220 を RNode として使えず、SerialInterface 経由の動作も未検証のため。ROUTING_PLAN.md 冒頭）
+- Meshtastic 2.6 以降の next-hop 方式（各ノードが「宛先 → 次ホップ」を覚える）。状態が各ノードに散らばるので、台数の少ない ADREN では MeshCore 方式のほうが追いやすい（ROUTING_PLAN.md §3.2）
+
+### 8.2 計算と規則
+
+| 使っているところ | 出典 |
+|---|---|
+| 送信時間（`mesh/airtime.py`）、待ち時間とタイムアウトの計算 | Semtech AN1200.13「LoRa Modem Designer's Guide」の送信時間の式 [6] |
+| 送信予算（1 時間 360 秒、`mesh/airtime_cap.py`） | ARIB STD-T108 [7]。**本文は未確認**で、360 秒は仮の値（E220-900JP の設定と ARIB の区分を確かめてから決める） |
+
+### 8.3 自前で決めたもの
+
+次は既存の方式ではなく、ADREN のシミュレータ（`lpwa/sim/`）や実証の振り返りから決めた。
+
+- 管理型フラッディングの待ち窓の大きさ・電波の強さによる倍率（ROUTING_PLAN.md Phase 3）
+- リンクのコストの段階、DIRECT をあきらめるまでの回数などの既定値（ROUTING_PLAN.md Phase 4）
+- R1（電波の回復を合図に送り直す）・R2（送り直しでも同じメッセージ ID を使う）: 中間発表の振り返りから（[research/routing_revision_proposals.md](research/routing_revision_proposals.md)）
+- 電波の使用量メーター・生存の確認（[research/node_presence_and_airtime_meter.md](research/node_presence_and_airtime_meter.md)）
+
+研究としての先行研究（LoRa マルチホップ・災害通信・DTN など）の比較は [research/related_work.md](research/related_work.md) にまとめている。
+ルーティングの実装そのものの手本は上の [1]〜[5] だけ。
+
+### 8.4 文献
+
+1. Meshtastic, "Mesh Broadcast Algorithm." https://meshtastic.org/docs/overview/mesh-algo/
+2. Meshtastic, "Store & Forward Module." https://meshtastic.org/docs/configuration/module/store-and-forward-module/
+3. MeshCore. https://github.com/meshcore-dev/MeshCore
+4. Reticulum Network Stack, "Understanding Reticulum." https://reticulum.network/manual/understanding.html
+5. D. S. J. De Couto, D. Aguayo, J. Bicket, R. Morris, "A High-Throughput Path Metric for Multi-Hop Wireless Routing," in *Proc. ACM MobiCom 2003*.
+6. Semtech, AN1200.13 "LoRa Modem Designer's Guide."
+7. ARIB STD-T108「920MHz帯テレメータ用、テレコントロール用及びデータ伝送用無線設備」
