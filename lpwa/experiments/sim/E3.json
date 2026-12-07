@@ -1,0 +1,259 @@
+{
+ "name": "E3",
+ "seeds": 50,
+ "taus": [
+  30,
+  120,
+  600,
+  3600
+ ],
+ "margin": 0.03,
+ "resamples": 10000,
+ "report_seed": 0,
+ "radio": "校正前（sim/radio.py RadioParams の代表値）",
+ "conditions": [
+  {
+   "condition": "E3-T2-I60-M1",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "relays": [
+    2
+   ],
+   "messages": 30,
+   "mean_interval": 60
+  },
+  {
+   "condition": "E3-T2-I60-M2",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "messages": 30,
+   "mean_interval": 60
+  },
+  {
+   "condition": "E3-T2-I60-M3",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 30,
+   "mean_interval": 60
+  },
+  {
+   "condition": "E3-T2-I20-M1",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "relays": [
+    2
+   ],
+   "messages": 90,
+   "mean_interval": 20
+  },
+  {
+   "condition": "E3-T2-I20-M2",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "messages": 90,
+   "mean_interval": 20
+  },
+  {
+   "condition": "E3-T2-I20-M3",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 90,
+   "mean_interval": 20
+  },
+  {
+   "condition": "E3-T2-I05-M1",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "relays": [
+    2
+   ],
+   "messages": 360,
+   "mean_interval": 5
+  },
+  {
+   "condition": "E3-T2-I05-M2",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "messages": 360,
+   "mean_interval": 5
+  },
+  {
+   "condition": "E3-T2-I05-M3",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 360,
+   "mean_interval": 5
+  },
+  {
+   "condition": "E3-T2-I02-M1",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "relays": [
+    2
+   ],
+   "messages": 900,
+   "mean_interval": 2
+  },
+  {
+   "condition": "E3-T2-I02-M2",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "messages": 900,
+   "mean_interval": 2
+  },
+  {
+   "condition": "E3-T2-I02-M3",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 900,
+   "mean_interval": 2
+  },
+  {
+   "condition": "E3-T4-I60-M1",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "relays": "k_min",
+   "messages": 30,
+   "mean_interval": 60,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3-T4-I60-M2",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "messages": 30,
+   "mean_interval": 60,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3-T4-I60-M3",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 30,
+   "mean_interval": 60,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3-T4-I20-M1",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "relays": "k_min",
+   "messages": 90,
+   "mean_interval": 20,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3-T4-I20-M2",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "messages": 90,
+   "mean_interval": 20,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3-T4-I20-M3",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 90,
+   "mean_interval": 20,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3-T4-I05-M1",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "relays": "k_min",
+   "messages": 360,
+   "mean_interval": 5,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3-T4-I05-M2",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "messages": 360,
+   "mean_interval": 5,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3-T4-I05-M3",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 360,
+   "mean_interval": 5,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3-T4-I02-M1",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "relays": "k_min",
+   "messages": 900,
+   "mean_interval": 2,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3-T4-I02-M2",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "messages": 900,
+   "mean_interval": 2,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3-T4-I02-M3",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 900,
+   "mean_interval": 2,
+   "prekeyed": true
+  }
+ ],
+ "compare": [
+  [
+   "E3-T2-I60-M2",
+   "E3-T2-I60-M3"
+  ],
+  [
+   "E3-T2-I20-M2",
+   "E3-T2-I20-M3"
+  ],
+  [
+   "E3-T2-I05-M2",
+   "E3-T2-I05-M3"
+  ],
+  [
+   "E3-T2-I02-M2",
+   "E3-T2-I02-M3"
+  ],
+  [
+   "E3-T4-I60-M2",
+   "E3-T4-I60-M3"
+  ],
+  [
+   "E3-T4-I20-M2",
+   "E3-T4-I20-M3"
+  ],
+  [
+   "E3-T4-I05-M2",
+   "E3-T4-I05-M3"
+  ],
+  [
+   "E3-T4-I02-M2",
+   "E3-T4-I02-M3"
+  ]
+ ],
+ "description": "H3: 負荷（送信間隔 60 / 20 / 5 / 2 秒、試行の長さ約 30 分）と M2 / M3（参考 M1）",
+ "criteria": {
+  "H3": "M3 − M2 の最終到達率の差が、送信間隔が短くなるにつれて単調に縮む（各間隔の差の 95% 信頼区間で示す）。縮む負荷の範囲を示せれば支持、試した範囲で縮まなければ不支持",
+  "notes": "M2 と M3 は ACK・再送と経路の決め方の 2 要因が違うので、差の原因をどちらかに帰属させない。送信予算（仮の 360 s/h）との比を一緒に示す"
+ }
+}

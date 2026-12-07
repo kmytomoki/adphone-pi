@@ -12,10 +12,24 @@ adphone_ble_lpwa_bridge.py — Raspberry Pi 4 BLEサーバー
         sudo ./ble_reset.sh
 
 動作概要:
-    - BLE Peripheral として "Adphone" という名前で広告
+    - BLE Peripheral として "Adphone-<node_name>"（例: Adphone-pi4）という名前で広告
+      （スマホは接続する前にどのノードか分かる。node_name が空なら番号 = 自ノードアドレス）
     - Android(Central) からの接続を複数同時受け付け
-    - TX_CHAR_UUID への Write を受信 → 全接続クライアントへ RX_CHAR_UUID でエコーバック
+    - TX_CHAR_UUID への Write をメッシュのゲートウェイへ渡し、スマホへの通知は RX_CHAR_UUID で行う
     - 接続・切断のたびに META_CHAR_UUID へ接続台数(1バイト)を Notify
+
+BLE（v2）:
+    スマホとは BLE プロトコル v2（lpwa/mesh/bleproto.py）でやり取りする。処理は lpwa/mesh/gateway.py。
+    受信したメッセージは受信箱（state/store.db）に残し、再接続したスマホが取りこぼしを回収できる。
+    スマホが送ったメッセージには配送状態（受付・送信済み・中継された・届いた・再送待ち・届かず）を返し、
+    届かなかったものは送信箱に残して後で送り直す（蓄積転送）。
+    旧アプリの UTF-8 の生テキストも受け付ける（送信先 TARGET_ADDRESS へ送るだけ。エコーはしない）。
+
+LPWA:
+    lpwa/mesh/ の v2 メッシュで送る（ルーティングは docs/routing_current.md）。
+    設定は setting.ini（hop_limit / role / node_name / group_key_hex など。mesh/config.py 参照）。
+    送信先 TARGET_ADDRESS が 0xFFFF ならグループ鍵でブロードキャスト、それ以外はその相手へ暗号化して送る。
+    旧方式（v1: adhoc / adhoc_crypto、--legacy）は 2026-12 に削除した。
 
 UUIDs (ble2.ts と完全一致):
     SERVICE_UUID   : ad000001-ad00-ad00-ad00-ad0000000001
@@ -26,38 +40,26 @@ UUIDs (ble2.ts と完全一致):
 
 import argparse
 import asyncio
+import configparser
 import logging
 import os
 import subprocess
 import sys
+import threading
 from typing import Any
 
 # ─── LPWA ヘルパーのインポート ─────────────────────────────────────────────────
-# lora_e220_b.py : ~/work/ble/  (このスクリプトと同じディレクトリ)
-# adhoc.py       : ~/work/lpwa/  または ~/work/lpwa/sample_code/
+# lora_e220_b.py と mesh/ は ../lpwa/ にある
 _LPWA_DIR = os.path.join(os.path.dirname(__file__), '..', 'lpwa')
-sys.path.insert(0, os.path.dirname(__file__))          # lora_e220_b 用
-sys.path.insert(0, _LPWA_DIR)                          # adhoc 用
-sys.path.insert(0, os.path.join(_LPWA_DIR, 'sample_code'))  # 旧パス (後方互換)
+sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, _LPWA_DIR)
 try:
-    import adhoc               # アドホック通信ヘルパー（平文モード用）
     import lora_e220_b         # モジュール参照（アドレスのオーバーライドに使用）
-    from lora_e220_b import lora_send, lora_recv  # /dev/ttyS0, RasPi 4B
 except ImportError as _lpwa_import_err:
     sys.exit(
         f"[ERROR] LPWA モジュールをインポートできません: {_lpwa_import_err}\n"
         "このスクリプトは lpwa/ と同じ Raspberry Pi 上で実行してください。"
     )
-
-# 暗号化ライブラリ（--crypto 指定時のみ使用）
-try:
-    import adhoc_crypto as crypto
-    from cryptography.hazmat.primitives.asymmetric import ed25519
-    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-    from cryptography.hazmat.primitives import serialization
-    _CRYPTO_AVAILABLE = True
-except ImportError:
-    _CRYPTO_AVAILABLE = False
 
 from bless import (  # type: ignore[import]
     BlessServer,
@@ -84,34 +86,28 @@ connected_devices: set[str] = set()
 _notified_count: int = 0   # 最後に Notify した接続台数
 server: BlessServer | None = None
 
-# ─── LPWA 非同期連携用 ─────────────────────────────────────────────────────────
-_lpwa_send_queue: asyncio.Queue | None = None
+# ─── メッシュ（mesh/）との連携 ──────────────────────────────────────────────────
 _loop: asyncio.AbstractEventLoop | None = None
-_serial_lock: asyncio.Lock | None = None  # 送信・受信の同時シリアルアクセスを排他制御
-
-# ─── 暗号化モード用グローバル状態 ──────────────────────────────────────────────
-_CRYPTO_MODE: bool = False                       # --crypto で True になる
-_ALLOWED_PEERS: "set[int] | None" = None         # None = 全ノードと鍵交換
-_ed_priv = None                                  # Ed25519PrivateKey (main() で設定)
-_dh_priv = None                                  # X25519PrivateKey  (main() で設定)
-_peer_keys: "dict[int, dict[str, bytes]]" = {}   # addr → {ed_pub, dh_pub}
+_mesh_node = None                                # mesh.realtime.RealtimeNode
+_gateway = None                                  # mesh.gateway.MeshGateway
+_ble_out: asyncio.Queue | None = None            # スマホへ通知するチャンク
+_BLE_NOTIFY_GAP_SEC = 0.02                       # 通知の間隔（スマホ側の取りこぼしを防ぐ）
+_mesh_stop = threading.Event()
 
 
-def _load_bridge_config() -> "tuple[int, int]":
-    """setting.ini から ttl と announce_wait_sec を読み込む。"""
-    import configparser as _cp
-    cfg_path = os.path.join(
-        os.path.dirname(__file__), '..', 'lpwa', 'config_code', 'setting.ini'
-    )
-    cfg = _cp.ConfigParser()
-    cfg.read(cfg_path)
-    sec = "E220-900JP"
-    ttl          = int(cfg.get(sec, "ttl",               fallback="3"))
-    announce_sec = int(cfg.get(sec, "announce_wait_sec", fallback="20"))
-    return ttl, announce_sec
+# ─── BLE の広告名 ─────────────────────────────────────────────────────────────
+# スマホ（lib/ble2.ts）は "Adphone" を含む名前を ADREN ノードとみなし、"Adphone-" の後ろをノード名として表示する
+_BLE_NAME_PREFIX = "Adphone"
+_NODE_NAME_MAX = 16   # ANNOUNCE の名前（mesh/identity.py）と同じ。スキャン応答 31 バイトに収まる
 
 
-_DEFAULT_TTL, _ANNOUNCE_WAIT_SEC = _load_bridge_config()
+def _ble_name() -> str:
+    """広告する名前: Adphone-<node_name>。node_name が空なら番号（自ノードアドレス）を使う。"""
+    cfg = lora_e220_b.load_config_parser()
+    name = cfg.get(lora_e220_b.CONFIG_SECTION, "node_name", fallback="").strip()
+    # 長すぎるときは UTF-8 の文字の途中で切らないようにする（不正な UTF-8 は D-Bus が受け付けない）
+    name = name.encode("utf-8")[:_NODE_NAME_MAX].decode("utf-8", errors="ignore").strip()
+    return "{}-{}".format(_BLE_NAME_PREFIX, name or lora_e220_b.SELF_ADDRESS)
 
 
 # ─── BlueZ から BLE (LE) 接続数を非同期で取得 ────────────────────────────────
@@ -198,302 +194,154 @@ def write_request(characteristic: Any, value: Any, **kwargs: Any) -> None:
     if uuid != TX_CHAR_UUID.lower():
         return
 
-    # バイト列 → テキスト
-    raw: bytes = bytes(value) if not isinstance(value, (bytes, bytearray)) else value
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        text = raw.decode("latin-1")
+    raw: bytes = bytes(value) if not isinstance(value, (bytes, bytearray)) else bytes(value)
 
-    # 送信元アドレスの特定（bless が kwargs に渡す場合とそうでない場合がある）
-    sender: str = kwargs.get("sender", "unknown")
-    logger.info("[RECV] %s: %s", sender, text)
-
-    # ── エコーバック: 全接続クライアントの RX_CHAR_UUID へ Notify ──────────────
-    if server is None:
-        return
-
-    echo_char = server.get_characteristic(RX_CHAR_UUID)
-    if echo_char is None:
-        return
-
-    echo_char.value = bytearray(text.encode("utf-8"))
-    server.update_value(SERVICE_UUID, RX_CHAR_UUID)
-    logger.info("[ECHO] → 全 %d 台へ送信: %s", _notified_count, text)
-
-    # ── LPWA 送信キューへ追加 ────────────────────────────────────────────────
-    if _lpwa_send_queue is not None and _loop is not None:
-        kind = "crypto_send" if _CRYPTO_MODE else "send"
-        _loop.call_soon_threadsafe(_lpwa_send_queue.put_nowait, (kind, raw))
-        logger.info("[LPWA TX] キュー追加: %s", text)
+    # メッシュのスレッドのゲートウェイに渡す（フレームの組み立て・送信・配送状態）
+    if _gateway is not None:
+        _mesh_node.post(lambda: _gateway.on_ble_write(raw))
 
 
-# ─── LPWA 送信タスク ────────────────────────────────────────────────────────────
-async def _lpwa_sender() -> None:
-    """キューからデータを取り出して LPWA 送信（run_in_executor でブロッキングI/O分離）
+# ─── メッシュ（mesh/）──────────────────────────────────────────────────────────────
+def _mesh_on_deliver(d) -> None:
+    """メッシュのスレッドで呼ばれる。"""
+    text = d.payload.decode("utf-8", errors="replace")
+    logger.info("[MESH RX] 0x%04X（%s ホップ）: %s", d.src, d.hops, text[:80])
+    if _gateway is not None:
+        _gateway.on_deliver(d)
 
-    キュー要素は (kind, data) タプル:
-      ("send",         raw) : BLE 生データ → adhoc.encode() して送信（平文モード）
-      ("crypto_send",  raw) : BLE 生データ → crypto.encode_data() して送信（暗号モード）
-      ("relay", adhoc_pkt)  : 中継パケット → そのまま送信（ヘッダ付き済み）
-    """
-    loop = asyncio.get_running_loop()
+
+def _ble_notify_from_mesh(chunk: bytes) -> None:
+    """メッシュのスレッドから呼ばれる。書き出しはイベントループの _ble_notifier が行う。"""
+    if _loop is not None and _ble_out is not None:
+        _loop.call_soon_threadsafe(_ble_out.put_nowait, chunk)
+
+
+async def _ble_notifier() -> None:
+    """スマホへの通知を 1 チャンクずつ、間をあけて書き出す。"""
     while True:
-        kind, data = await _lpwa_send_queue.get()
-
-        if kind == "send":
-            pkt = adhoc.encode(data, lora_e220_b.SELF_ADDRESS, ttl=adhoc.DEFAULT_TTL)
-        elif kind == "crypto_send":
-            target = lora_e220_b.TARGET_ADDRESS
-            peer   = _peer_keys.get(target)
-            if peer is None:
-                logger.warning("[CRYPTO TX] 宛先 0x%04X の鍵が未登録。送信スキップ", target)
-                continue
-            try:
-                shared_key = crypto.derive_shared_key(_dh_priv, peer["dh_pub"])
-                pkt = crypto.encode_data(
-                    lora_e220_b.SELF_ADDRESS, target, data,
-                    shared_key, _ed_priv, ttl=_DEFAULT_TTL)
-                logger.info("[CRYPTO TX] → 0x%04X  %d bytes (暗号化済み)", target, len(pkt))
-            except Exception as e:
-                logger.error("[CRYPTO TX] 暗号化失敗: %s", e)
-                continue
-        else:
-            pkt = data   # relay: そのまま転送
-
-        async with _serial_lock:
-            try:
-                await loop.run_in_executor(None, lora_send, pkt)
-                logger.info("[ADHOC TX] kind=%s  %d bytes", kind, len(pkt))
-            except Exception as e:
-                logger.error("[LPWA TX] 送信失敗: %s", e)
+        chunk = await _ble_out.get()
+        if server is not None:
+            rx_char = server.get_characteristic(RX_CHAR_UUID)
+            if rx_char is not None:
+                rx_char.value = bytearray(chunk)
+                server.update_value(SERVICE_UUID, RX_CHAR_UUID)
+        await asyncio.sleep(_BLE_NOTIFY_GAP_SEC)
 
 
-# ─── LPWA 受信タスク ────────────────────────────────────────────────────────────
-async def _lpwa_receiver() -> None:
-    """LPWA 受信ループ — パケットを処理して BLE Notify + 中継"""
-    loop = asyncio.get_running_loop()
-    while True:
-        async with _serial_lock:
-            raw = await loop.run_in_executor(None, lora_recv, 2)
-
-        if raw is None:
-            await asyncio.sleep(0.05)
-            continue
-
-        # ── 平文モード ────────────────────────────────────────────────────────
-        if not _CRYPTO_MODE:
-            result = adhoc.decode(raw)
-            if result is None:
-                await asyncio.sleep(0.05)
-                continue
-            src_addr, msg_id, ttl, payload = result
-            text = payload.decode("utf-8", errors="replace")
-            logger.info("[ADHOC RX] src=0x%04X ttl=%d: %s", src_addr, ttl, text)
-            _notify_ble_rx(text)
-            relay_pkt = adhoc.make_relay(raw)
-            if relay_pkt is not None and _lpwa_send_queue is not None:
-                await _lpwa_send_queue.put(("relay", relay_pkt))
-                logger.info("[ADHOC RELAY] src=0x%04X ttl %d → %d", src_addr, ttl, ttl - 1)
-            await asyncio.sleep(0.05)
-            continue
-
-        # ── 暗号化モード ─────────────────────────────────────────────────────
-        hdr = crypto.parse_header(raw)
-        if hdr is None:
-            await asyncio.sleep(0.05)
-            continue
-
-        src   = hdr["src_addr"]
-        dest  = hdr["dest_addr"]
-        mid   = hdr["msg_id"]
-        ttl   = hdr["ttl"]
-        ptype = hdr["type"]
-
-        # 重複チェック
-        if crypto.is_seen(src, mid):
-            await asyncio.sleep(0.05)
-            continue
-
-        # ANNOUNCE パケット
-        if ptype == crypto.TYPE_ANNOUNCE:
-            _handle_announce_packet(raw)
-            relay = crypto.make_relay(raw)
-            if relay and _lpwa_send_queue is not None:
-                await _lpwa_send_queue.put(("relay", relay))
-                logger.info("[RELAY-ANN] src=0x%04X ttl %d → %d", src, ttl, ttl - 1)
-
-        # DATA パケット
-        elif ptype == crypto.TYPE_DATA:
-            self_addr = lora_e220_b.SELF_ADDRESS
-            is_for_me = (dest == self_addr or dest == crypto.BROADCAST_ADDR)
-
-            if is_for_me:
-                peer = _peer_keys.get(src)
-                if peer is not None:
-                    try:
-                        shared_key = crypto.derive_shared_key(_dh_priv, peer["dh_pub"])
-                        plaintext  = crypto.decode_data(raw, shared_key, peer["ed_pub"])
-                        text = plaintext.decode("utf-8", errors="replace")
-                        logger.info("=" * 60)
-                        logger.info("[RECV ] src=0x%04X → 0x%04X msg_id=%d",
-                                    src, self_addr, mid)
-                        logger.info("        [OK] 署名検証 完了")
-                        logger.info("        [OK] 復号成功: \"%s\"", text)
-                        logger.info("=" * 60)
-                        _notify_ble_rx(text)
-                    except Exception as e:
-                        logger.warning("[RECV ] 復号失敗 src=0x%04X: %s", src, e)
-                        _log_ciphertext_preview(raw, src, dest, mid)
-                else:
-                    _log_ciphertext_preview(raw, src, dest, mid)
-
-                # BROADCAST の場合は中継も行う
-                if dest == crypto.BROADCAST_ADDR:
-                    relay = crypto.make_relay(raw)
-                    if relay and _lpwa_send_queue is not None:
-                        await _lpwa_send_queue.put(("relay", relay))
-            else:
-                # 他者宛ユニキャスト → 中継のみ
-                _log_ciphertext_preview(raw, src, dest, mid)
-                relay = crypto.make_relay(raw)
-                if relay and _lpwa_send_queue is not None:
-                    await _lpwa_send_queue.put(("relay", relay))
-                    logger.info("[RELAY] src=0x%04X dst=0x%04X ttl %d → %d",
-                                src, dest, ttl, ttl - 1)
-
-        await asyncio.sleep(0.05)
+def _mesh_on_event(event: str, info: dict) -> None:
+    """メッシュのスレッドで呼ばれる。ログに出し、ゲートウェイ（配送状態）に渡す。"""
+    if _gateway is not None:
+        _gateway.on_event(event, info)
+    if event == "delivered":
+        logger.info("[MESH] 届いた → 0x%04X msg_id=%08X（%d ホップ, %d 回目）",
+                    info["dest"], info["msg_id"], info["hops"], info["attempts"])
+    elif event == "send_failed":
+        logger.warning("[MESH] 届かず → 0x%04X msg_id=%08X", info["dest"], info["msg_id"])
+    elif event == "key_conflict":
+        logger.warning("[MESH] 0x%04X が登録済みと違う鍵で名乗っています（指紋 %s）。"
+                       "ノードを入れ替えたなら python3 -m mesh.nodedb <nodedb.json> forget %d",
+                       info["addr"], info["fingerprint"], info["addr"])
+    elif event == "peer":
+        logger.info("[MESH] ピア 0x%04X %s %s（指紋 %s）", info["addr"], info["role"],
+                    info["name"], info["fingerprint"])
+    elif event not in ("key_wait", "key_ready", "broadcast_relayed"):
+        logger.info("[MESH] %s %s", event, info)
 
 
-# ─── LPWA 受信データを BLE RX Characteristic で通知 ──────────────────────────
-def _notify_ble_rx(text: str) -> None:
-    """LPWA 受信データを RX Characteristic で全 BLE クライアントへ Notify"""
-    if server is None:
-        return
-    rx_char = server.get_characteristic(RX_CHAR_UUID)
-    if rx_char is None:
-        return
-    rx_char.value = bytearray(text.encode("utf-8"))
-    server.update_value(SERVICE_UUID, RX_CHAR_UUID)
-    logger.info("[LPWA RX→BLE] 全クライアントへ転送: %s", text)
+def _lora_info(cp) -> dict:
+    """INFO で知らせる LoRa の設定（setting.ini の値。距離テストの記録に残すため）。"""
+    section = lora_e220_b.CONFIG_SECTION
+    info = {}
+    for key, ini in (("sf", "sf"), ("bw", "bw"), ("power", "transmitting_power"), ("ch", "own_channel")):
+        try:
+            info[key] = int(float(cp.get(section, ini)))
+        except (ValueError, KeyError, configparser.Error):
+            pass
+    return info
 
 
-# ─── 暗号化モード用ヘルパー ────────────────────────────────────────────────────
+def _start_mesh() -> threading.Thread:
+    global _mesh_node, _gateway, _ble_out
+    import os as _os
+    from mesh.config import apply_overrides, load_mesh_config, make_router_factory, save_hop_override
+    from mesh.explog import ExpLog, LoggingStore
+    from mesh.e220config import E220Config, make_gpio
+    from mesh.gateway import MeshGateway
+    from mesh.gnss import GnssReader, GnssState, load_gnss_settings
+    from mesh.rangetest import RangePort, RangeTester
+    from mesh.realtime import E220Port, RealtimeNode
+    from mesh.store import Store
 
-def _handle_announce_packet(raw: bytes) -> None:
-    """ANNOUNCE パケットをパースして _peer_keys に保存する。
-    _ALLOWED_PEERS が指定されている場合はフィルタリングする。"""
-    info = crypto.decode_announce(raw)
-    if info is None:
-        return
-    src = info["src_addr"]
-    if src == lora_e220_b.SELF_ADDRESS:
-        return  # 自分の ANNOUNCE エコーは無視
-    if _ALLOWED_PEERS is not None and src not in _ALLOWED_PEERS:
-        logger.info("[SKIP ] ANNOUNCE src=0x%04X → 鍵交換対象外（--peer 指定外）", src)
-        return
-    _peer_keys[src] = {"ed_pub": info["ed_pub"], "dh_pub": info["dh_pub"]}
-    logger.info("[PEER ] 0x%04X の公開鍵を登録", src)
-    logger.info("        Ed25519 = %s...", info["ed_pub"].hex()[:32])
-    logger.info("        X25519  = %s...", info["dh_pub"].hex()[:32])
-
-
-def _log_ciphertext_preview(raw: bytes, src: int, dest: int, mid: int) -> None:
-    """デモ用: 復号できない場合に暗号文プレビューをログ出力する（C ノードの挙動）。"""
-    ciphertext = raw[crypto.HEADER_SIZE:][76:]   # nonce(12) + sig(64) をスキップ
-    preview    = ciphertext[:20].hex() + ("..." if len(ciphertext) > 20 else "")
-    dest_str   = "BROADCAST" if dest == crypto.BROADCAST_ADDR else "0x{:04X}".format(dest)
-    logger.info("[RECV ] src=0x%04X → %s msg_id=%d — 鍵なし / 復号不可", src, dest_str, mid)
-    logger.info("        raw bytes: %s", preview)
-
-
-async def _announce_phase() -> None:
-    """Phase 2: ANNOUNCE ブロードキャスト送信 + _ANNOUNCE_WAIT_SEC 秒間受信待機。
-    BLE タスク起動前に呼ぶため _serial_lock との競合なし。"""
-    loop = asyncio.get_running_loop()
-
-    ed_pub_b = _ed_priv.public_key().public_bytes(
-        serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    dh_pub_b = _dh_priv.public_key().public_bytes(
-        serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-
-    ann_pkt = crypto.encode_announce(
-        lora_e220_b.SELF_ADDRESS, ed_pub_b, dh_pub_b, ttl=_DEFAULT_TTL)
-    await loop.run_in_executor(None, lora_send, ann_pkt)
-
-    logger.info("=" * 60)
-    logger.info("[ANNOUNCE] 公開鍵ブロードキャスト送信 (%d bytes)", len(ann_pkt))
-    logger.info("[ANNOUNCE] Ed25519 pub: %s...", ed_pub_b.hex()[:32])
-    logger.info("[ANNOUNCE] X25519  pub: %s...", dh_pub_b.hex()[:32])
-    logger.info("[ANNOUNCE] %d 秒間 ピア公開鍵を受信待機...", _ANNOUNCE_WAIT_SEC)
-    logger.info("[INIT] BLE 起動を %d 秒間延期 (ANNOUNCE 待機中)", _ANNOUNCE_WAIT_SEC)
-    logger.info("=" * 60)
-
-    deadline = loop.time() + _ANNOUNCE_WAIT_SEC
-    while loop.time() < deadline:
-        remaining = max(1, int(deadline - loop.time()))
-        raw = await loop.run_in_executor(None, lora_recv, min(2, remaining))
-        if raw is None:
-            continue
-        hdr = crypto.parse_header(raw)
-        if hdr is None or crypto.is_seen(hdr["src_addr"], hdr["msg_id"]):
-            continue
-        if hdr["type"] == crypto.TYPE_ANNOUNCE:
-            _handle_announce_packet(raw)
-            relay = crypto.make_relay(raw)
-            if relay:
-                await loop.run_in_executor(None, lora_send, relay)
-
-    known = list(_peer_keys.keys())
-    logger.info("[READY] 鍵交換済みピア: %s",
-                ["0x{:04X}".format(a) for a in known] if known else "なし")
-    logger.info("=" * 60)
+    cp = lora_e220_b.load_config_parser()
+    mc = load_mesh_config(cp, lora_e220_b.CONFIG_PATH)
+    mc.address = lora_e220_b.SELF_ADDRESS          # --self-address を反映
+    ini_hop = apply_overrides(mc)                  # アプリから変えた hop_limit（state/overrides.json）を優先
+    # 実験用のログ（環境変数 ADREN_EXPLOG_DIR があるときだけ。なければ今までと同じ）
+    explog = ExpLog.for_config(mc, lora_e220_b.CONFIG_PATH, "bridge")
+    on_event = explog.wrap_event(_mesh_on_event) if explog else _mesh_on_event
+    factory, identity, _ = make_router_factory(mc, on_event=on_event)
+    # 距離テスト（mesh/rangetest.py）のパケットだけ、メッシュに渡さず抜き出す
+    def _on_air(sf: int, bw_hz: int) -> None:       # 距離テストで SF・帯域幅を変えたら、送信時間の計算もそろえる
+        _mesh_node.router.sf = sf
+        _mesh_node.router.bw_hz = bw_hz
+    range_tester = RangeTester(mc.address, sf=mc.sf, bw_hz=mc.bw_hz, airtime_budget=mc.airtime_budget,
+                               config=E220Config(lora_e220_b._get_serial, make_gpio(), lora_e220_b.flush_rx),
+                               on_air=_on_air)
+    _mesh_node = RealtimeNode(RangePort(E220Port(), range_tester), factory, address=mc.address,
+                              on_deliver=_mesh_on_deliver, explog=explog)
+    _ble_out = asyncio.Queue()
+    store_path = _os.path.join(mc.state_dir, "store.db")
+    store = LoggingStore(explog, store_path) if explog else Store(store_path)
+    if explog:
+        explog.attach(_mesh_node)
+        logger.info("[EXPLOG] 実験用ログ: %s", explog.path)
+    # ノードの GNSS（L76K）。setting.ini の [GNSS] port があるときだけ（mesh/gnss.py）
+    gnss = None
+    gnss_cfg = load_gnss_settings(cp)
+    if gnss_cfg:
+        gnss = GnssReader(gnss_cfg[0], gnss_cfg[1],
+                          GnssState(_os.path.join(mc.state_dir, "gnss_install.json")))
+        gnss.start()
+        logger.info("[INIT] GNSS: %s（%d bps）", gnss_cfg[0], gnss_cfg[1])
+    _gateway = MeshGateway(
+        _mesh_node, _mesh_node.router, store, _ble_notify_from_mesh,
+        info={"name": mc.node_name, "routing": mc.routing, "hop_limit": mc.hop_limit,
+              "group": mc.group_key is not None, "fingerprint": identity.fingerprint,
+              "lora": _lora_info(cp)},
+        default_dest=lora_e220_b.TARGET_ADDRESS, range_tester=range_tester,
+        hop_default=ini_hop, save_hop=lambda v: save_hop_override(mc.state_dir, v), gnss=gnss,
+        msg_dedup=mc.msg_dedup, resend_on_recovery=mc.resend_on_recovery)
+    _mesh_node.post(_gateway.start)
+    logger.info("[INIT] v2 メッシュ  self=0x%04X  役割=%s  経路=%s  hop_limit=%d%s  指紋=%s  グループ鍵=%s",
+                mc.address, mc.role, mc.routing, mc.hop_limit,
+                "" if mc.hop_limit == ini_hop else "（アプリで変更。setting.ini は {}）".format(ini_hop),
+                identity.fingerprint, "あり" if mc.group_key else "なし")
+    logger.info("[INIT] 重複の排除（msg_dedup）=%s  回復で送り直し（resend_on_recovery）=%s  "
+                "電波の仮の上限 %.0f 秒/時（%s）",
+                "on" if mc.msg_dedup else "off", "on" if mc.resend_on_recovery else "off",
+                mc.airtime_budget, mc.airtime_cap_mode)
+    if mc.group_key is None:
+        logger.warning("[INIT] group_key_hex が未設定のため、ブロードキャスト（チャット・災害投稿）を送れません")
+    thread = threading.Thread(
+        target=_mesh_node.run_forever, args=(_mesh_stop,),
+        kwargs={"on_error": lambda e: logger.exception("[MESH] ループでエラー: %s", e)},
+        name="mesh", daemon=True)
+    thread.start()
+    return thread
 
 
 # ─── メイン ────────────────────────────────────────────────────────────────────
 async def main() -> None:
-    global server, _lpwa_send_queue, _loop, _serial_lock, _ed_priv, _dh_priv
+    global server, _loop
 
     _loop = asyncio.get_running_loop()
-    _lpwa_send_queue = asyncio.Queue()
-    _serial_lock = asyncio.Lock()
+    logger.info("LPWA アドレス: SELF=0x%04X  TARGET=0x%04X  CH=0x%02X",
+                lora_e220_b.SELF_ADDRESS, lora_e220_b.TARGET_ADDRESS, lora_e220_b.TARGET_CHANNEL)
 
-    ttl_display = _DEFAULT_TTL if _CRYPTO_MODE else adhoc.DEFAULT_TTL
-    logger.info("LPWA アドレス: SELF=0x%04X  TARGET=0x%04X  CH=0x%02X  TTL=%d",
-                lora_e220_b.SELF_ADDRESS, lora_e220_b.TARGET_ADDRESS,
-                lora_e220_b.TARGET_CHANNEL, ttl_display)
+    mesh_thread = _start_mesh()
 
-    if _CRYPTO_MODE:
-        if not _CRYPTO_AVAILABLE:
-            logger.error("[ERROR] --crypto が指定されましたが cryptography ライブラリが見つかりません。")
-            logger.error("        pip install cryptography を実行してください。")
-            return
-
-        # ── Phase 1: 鍵ペア生成 ────────────────────────────────────────────
-        _ed_priv = ed25519.Ed25519PrivateKey.generate()
-        _dh_priv = X25519PrivateKey.generate()
-        ed_pub_b = _ed_priv.public_key().public_bytes(
-            serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-        dh_pub_b = _dh_priv.public_key().public_bytes(
-            serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-        logger.info("=" * 60)
-        logger.info("[INIT] 暗号化モード  self=0x%04X", lora_e220_b.SELF_ADDRESS)
-        logger.info("       Ed25519 pub: %s...", ed_pub_b.hex()[:32])
-        logger.info("       X25519  pub: %s...", dh_pub_b.hex()[:32])
-        logger.info("       ※ 秘密鍵はこのノードの外に出ません")
-        if _ALLOWED_PEERS is not None:
-            logger.info("       鍵交換相手: %s",
-                        ["0x{:04X}".format(a) for a in sorted(_ALLOWED_PEERS)])
-        else:
-            logger.info("       鍵交換相手: すべてのノード")
-        logger.info("=" * 60)
-
-        # ── Phase 2: ANNOUNCE ウィンドウ（BLE タスク起動前に完了させる）────
-        await _announce_phase()
-    else:
-        logger.info("[INIT] 平文モード  self=0x%04X", lora_e220_b.SELF_ADDRESS)
-
-    server = BlessServer(name="Adphone")
+    ble_name = _ble_name()
+    server = BlessServer(name=ble_name)
     server.read_request_func = read_request
     server.write_request_func = write_request
 
@@ -537,19 +385,25 @@ async def main() -> None:
     )
 
     # ── 広告開始 ────────────────────────────────────────────────────────────────
-    await server.start()
+    try:
+        await server.start()
+    except Exception as e:
+        logger.error("[BLE] BLE サーバーを起動できません: %s", e)
+        logger.error("      Bluetooth の状態を確認してください: systemctl is-active bluetooth / "
+                     "bluetoothctl show（Powered: yes）/ rfkill list bluetooth。"
+                     "広告の登録に失敗し続けるときは sudo bash ble_reset.sh")
+        if mesh_thread is not None:
+            _mesh_stop.set()
+            await asyncio.get_running_loop().run_in_executor(None, mesh_thread.join, 2)
+        raise SystemExit(1)
     await asyncio.sleep(1)
-    logger.info("BLEサーバー起動: name=Adphone  service=%s", SERVICE_UUID)
+    logger.info("BLEサーバー起動: name=%s  service=%s", ble_name, SERVICE_UUID)
     logger.info("Android からの接続待機中... (Ctrl+C で停止)")
 
     poll_task = asyncio.create_task(_poll_connections())
 
-    tasks = [
-        poll_task,
-        asyncio.create_task(_lpwa_sender()),
-        asyncio.create_task(_lpwa_receiver()),
-    ]
-    logger.info("LPWA統合モードで起動 (送信・受信タスク開始)")
+    tasks = [poll_task, asyncio.create_task(_ble_notifier())]
+    logger.info("LPWA統合モード (v2 メッシュ) で起動")
 
     try:
         stop_event = asyncio.Event()
@@ -563,12 +417,15 @@ async def main() -> None:
                 await t
             except asyncio.CancelledError:
                 pass
+        if mesh_thread is not None:
+            _mesh_stop.set()
+            await asyncio.get_running_loop().run_in_executor(None, mesh_thread.join, 2)
         await server.stop()
         logger.info("BLEサーバー停止")
 
 
 if __name__ == "__main__":
-    _parser = argparse.ArgumentParser(description="Adphone BLE-LPWA ブリッジサーバー")
+    _parser = argparse.ArgumentParser(description="ADREN BLE-LPWA ブリッジサーバー")
     _parser.add_argument(
         "--target-address",
         type=lambda x: int(x, 0),
@@ -581,37 +438,22 @@ if __name__ == "__main__":
         metavar="ADDR",
         help="自ノードアドレス（例: 0x0002, 2）。省略時は setting.ini の値を使用",
     )
-    _parser.add_argument(
-        "--ttl",
-        type=int,
-        metavar="N",
-        help="アドホック TTL（1〜255, デフォルト: setting.ini の値）",
-    )
-    _parser.add_argument(
-        "--crypto",
-        action="store_true",
-        help="公開鍵暗号化を有効にする（ANNOUNCE + X25519 + AES-GCM + Ed25519）",
-    )
-    _parser.add_argument(
-        "--peer",
-        type=lambda x: int(x, 0),
-        action="append",
-        metavar="ADDR",
-        help="鍵交換する相手アドレス（省略: 全ノード, 例: --peer 2 --peer 3）",
-    )
+    # 旧方式（v1）のオプション。古い起動コマンドで渡されても止まらないように受け付けて無視する
+    for _opt in ("--ttl", "--peer"):
+        _parser.add_argument(_opt, action="append", help=argparse.SUPPRESS)
+    _parser.add_argument("--crypto", action="store_true", help=argparse.SUPPRESS)
+    _parser.add_argument("--legacy", action="store_true", help=argparse.SUPPRESS)
     _args = _parser.parse_args()
+    if _args.legacy:
+        _parser.error("--legacy（v1）は削除しました。全ノードを v2 で動かしてください")
+    if _args.ttl or _args.crypto or _args.peer:
+        logger.warning("--ttl / --crypto / --peer は旧方式（v1）のオプションのため無視します。"
+                       "v2 は setting.ini の hop_limit を使い、常に暗号化します")
 
     if _args.target_address is not None:
         lora_e220_b.TARGET_ADDRESS = _args.target_address
     if _args.self_address is not None:
         lora_e220_b.SELF_ADDRESS = _args.self_address
-    if _args.ttl is not None:
-        adhoc.DEFAULT_TTL = max(1, min(_args.ttl, 255))
-        _DEFAULT_TTL = max(1, min(_args.ttl, 255))
-    if _args.crypto:
-        _CRYPTO_MODE = True
-    if _args.peer:
-        _ALLOWED_PEERS = set(_args.peer)
 
     if sys.platform.startswith("win"):
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())

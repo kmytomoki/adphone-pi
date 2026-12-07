@@ -1,0 +1,339 @@
+{
+ "name": "E3c",
+ "seeds": 50,
+ "taus": [
+  30,
+  120,
+  600,
+  3600
+ ],
+ "margin": 0.03,
+ "resamples": 10000,
+ "report_seed": 0,
+ "radio": "校正前（sim/radio.py RadioParams の代表値）",
+ "conditions": [
+  {
+   "condition": "E3c-T2-I60-M2",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "messages": 30,
+   "mean_interval": 60
+  },
+  {
+   "condition": "E3c-T2-I60-M2A",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 30,
+   "mean_interval": 60,
+   "router_overrides": {
+    "direct_attempts": 0
+   }
+  },
+  {
+   "condition": "E3c-T2-I60-M3",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 30,
+   "mean_interval": 60
+  },
+  {
+   "condition": "E3c-T2-I20-M2",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "messages": 90,
+   "mean_interval": 20
+  },
+  {
+   "condition": "E3c-T2-I20-M2A",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 90,
+   "mean_interval": 20,
+   "router_overrides": {
+    "direct_attempts": 0
+   }
+  },
+  {
+   "condition": "E3c-T2-I20-M3",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 90,
+   "mean_interval": 20
+  },
+  {
+   "condition": "E3c-T2-I05-M2",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "messages": 360,
+   "mean_interval": 5
+  },
+  {
+   "condition": "E3c-T2-I05-M2A",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 360,
+   "mean_interval": 5,
+   "router_overrides": {
+    "direct_attempts": 0
+   }
+  },
+  {
+   "condition": "E3c-T2-I05-M3",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 360,
+   "mean_interval": 5
+  },
+  {
+   "condition": "E3c-T2-I02-M2",
+   "scenario": "diamond4",
+   "router": "managed_v2",
+   "messages": 900,
+   "mean_interval": 2
+  },
+  {
+   "condition": "E3c-T2-I02-M2A",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 900,
+   "mean_interval": 2,
+   "router_overrides": {
+    "direct_attempts": 0
+   }
+  },
+  {
+   "condition": "E3c-T2-I02-M3",
+   "scenario": "diamond4",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 900,
+   "mean_interval": 2
+  },
+  {
+   "condition": "E3c-T4-I60-M2",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "messages": 30,
+   "mean_interval": 60,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3c-T4-I60-M2A",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 30,
+   "mean_interval": 60,
+   "router_overrides": {
+    "direct_attempts": 0
+   },
+   "prekeyed": true
+  },
+  {
+   "condition": "E3c-T4-I60-M3",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 30,
+   "mean_interval": 60,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3c-T4-I20-M2",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "messages": 90,
+   "mean_interval": 20,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3c-T4-I20-M2A",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 90,
+   "mean_interval": 20,
+   "router_overrides": {
+    "direct_attempts": 0
+   },
+   "prekeyed": true
+  },
+  {
+   "condition": "E3c-T4-I20-M3",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 90,
+   "mean_interval": 20,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3c-T4-I05-M2",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "messages": 360,
+   "mean_interval": 5,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3c-T4-I05-M2A",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 360,
+   "mean_interval": 5,
+   "router_overrides": {
+    "direct_attempts": 0
+   },
+   "prekeyed": true
+  },
+  {
+   "condition": "E3c-T4-I05-M3",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 360,
+   "mean_interval": 5,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3c-T4-I02-M2",
+   "scenario": "random20",
+   "router": "managed_v2",
+   "messages": 900,
+   "mean_interval": 2,
+   "prekeyed": true
+  },
+  {
+   "condition": "E3c-T4-I02-M2A",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 900,
+   "mean_interval": 2,
+   "router_overrides": {
+    "direct_attempts": 0
+   },
+   "prekeyed": true
+  },
+  {
+   "condition": "E3c-T4-I02-M3",
+   "scenario": "random20",
+   "router": "routed_v2",
+   "store_forward": "off",
+   "messages": 900,
+   "mean_interval": 2,
+   "prekeyed": true
+  }
+ ],
+ "compare": [
+  [
+   "E3c-T2-I60-M2",
+   "E3c-T2-I60-M2A"
+  ],
+  [
+   "E3c-T2-I60-M2A",
+   "E3c-T2-I60-M3"
+  ],
+  [
+   "E3c-T2-I60-M2",
+   "E3c-T2-I60-M3"
+  ],
+  [
+   "E3c-T2-I20-M2",
+   "E3c-T2-I20-M2A"
+  ],
+  [
+   "E3c-T2-I20-M2A",
+   "E3c-T2-I20-M3"
+  ],
+  [
+   "E3c-T2-I20-M2",
+   "E3c-T2-I20-M3"
+  ],
+  [
+   "E3c-T2-I05-M2",
+   "E3c-T2-I05-M2A"
+  ],
+  [
+   "E3c-T2-I05-M2A",
+   "E3c-T2-I05-M3"
+  ],
+  [
+   "E3c-T2-I05-M2",
+   "E3c-T2-I05-M3"
+  ],
+  [
+   "E3c-T2-I02-M2",
+   "E3c-T2-I02-M2A"
+  ],
+  [
+   "E3c-T2-I02-M2A",
+   "E3c-T2-I02-M3"
+  ],
+  [
+   "E3c-T2-I02-M2",
+   "E3c-T2-I02-M3"
+  ],
+  [
+   "E3c-T4-I60-M2",
+   "E3c-T4-I60-M2A"
+  ],
+  [
+   "E3c-T4-I60-M2A",
+   "E3c-T4-I60-M3"
+  ],
+  [
+   "E3c-T4-I60-M2",
+   "E3c-T4-I60-M3"
+  ],
+  [
+   "E3c-T4-I20-M2",
+   "E3c-T4-I20-M2A"
+  ],
+  [
+   "E3c-T4-I20-M2A",
+   "E3c-T4-I20-M3"
+  ],
+  [
+   "E3c-T4-I20-M2",
+   "E3c-T4-I20-M3"
+  ],
+  [
+   "E3c-T4-I05-M2",
+   "E3c-T4-I05-M2A"
+  ],
+  [
+   "E3c-T4-I05-M2A",
+   "E3c-T4-I05-M3"
+  ],
+  [
+   "E3c-T4-I05-M2",
+   "E3c-T4-I05-M3"
+  ],
+  [
+   "E3c-T4-I02-M2",
+   "E3c-T4-I02-M2A"
+  ],
+  [
+   "E3c-T4-I02-M2A",
+   "E3c-T4-I02-M3"
+  ],
+  [
+   "E3c-T4-I02-M2",
+   "E3c-T4-I02-M3"
+  ]
+ ],
+ "description": "E3 の M3 − M2 を、受信確認・再送（M2A − M2）と経路の決め方（M3 − M2A）に分ける",
+ "criteria": {
+  "E3c": "新しい仮説は立てない。送信間隔ごとに最終到達率の差 M2A − M2（受信確認・再送の寄与）と M3 − M2A（経路の決め方の寄与）を 95% 信頼区間で示し、信頼区間が 0 を含まなければその要因の効果ありとする。H3 の判定は E3 のまま変えない",
+  "notes": "M2 → M2A には一斉送信（T4 の約 3 割）の 1 回の送り直しと送信予算（仮の 360 s/h の 80% でフラッディングの中継を止める）も含まれるので、送り直しの回数（broadcast_retries）と予算で止めた中継の数（budget_drops）を並べて示す。M2A の DIRECT のデータ送信（direct_sent）が 0 であることを確かめる"
+ }
+}
