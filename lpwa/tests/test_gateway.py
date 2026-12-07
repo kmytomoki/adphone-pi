@@ -224,11 +224,12 @@ class GatewayTest(unittest.TestCase):
         gw = self.gw[1]
         gw.save_hop = saved.append
         info = self._hop(1, 1)
-        self.assertEqual((info["hop_cfg"], info["hop_limit"], info["hop_limit_default"]), (1, 1, 3))
+        self.assertEqual((info["hop_cfg"], info["hop_limit"], info["hop_limit_default"], info["hop_max"]),
+                         (1, 1, 3, 10))
         self.assertEqual(self.sim.nodes[1].router.hop_limit, 1)
         self.assertEqual(saved, [1])
         # 範囲外は変えず、今の値を返す
-        self.assertEqual(self._hop(1, 8)["hop_limit"], 1)
+        self.assertEqual(self._hop(1, 11)["hop_limit"], 1)
         self.assertEqual(saved, [1])
         # setting.ini の値に戻す → 保存は消す（None）
         self.assertEqual(self._hop(1, B.HOP_DEFAULT)["hop_limit"], 3)

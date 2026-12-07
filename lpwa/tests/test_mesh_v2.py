@@ -56,11 +56,33 @@ class PacketTest(unittest.TestCase):
 
     def test_max_hops_never_overflow_path(self):
         pkt = self._pkt(hop_limit=P.MAX_HOP_LIMIT, hop_start=P.MAX_HOP_LIMIT,
-                        body=bytes(P.MAX_BODY))
+                        body=bytes(P.max_body(P.MAX_HOP_LIMIT)))
         for addr in range(P.MAX_HOP_LIMIT):
             pkt = pkt.relayed_by(addr + 10)
         self.assertEqual(len(pkt.encode()), P.MAX_PACKET)
         self.assertEqual(P.Packet.decode(pkt.encode()).last_hop, P.MAX_HOP_LIMIT + 9)
+
+    def test_body_limit_unchanged_up_to_legacy_hops(self):
+        # hop_start ≤ 7 は古い版と同じ形（本文 158B まで 1 パケット）。8 以上は path の分だけ短い
+        for hops in range(P.LEGACY_MAX_HOP_LIMIT + 1):
+            self.assertEqual(P.max_body(hops), 158)
+            self.assertEqual(len(P.fragment(self._pkt(hop_limit=hops, hop_start=hops), bytes(158))), 1)
+        self.assertEqual(P.max_body(10), 149)
+        self.assertEqual(len(P.fragment(self._pkt(hop_limit=10, hop_start=10), bytes(158))), 2)
+
+    def test_fragments_never_overflow_at_max_hops(self):
+        base = self._pkt(hop_limit=P.MAX_HOP_LIMIT, hop_start=P.MAX_HOP_LIMIT)
+        for f in P.fragment(base, bytes(1000)):
+            for addr in range(P.MAX_HOP_LIMIT):
+                f = f.relayed_by(addr + 10)
+            self.assertLessEqual(len(f.encode()), P.MAX_PACKET)
+
+    def test_decode_up_to_max_hops(self):
+        raw = bytearray(self._pkt(hop_limit=10, hop_start=10).encode())
+        self.assertEqual(P.Packet.decode(bytes(raw)).hop_start, 10)
+        raw[10:12] = bytes([11, 11])            # hop_limit / hop_start
+        with self.assertRaises(P.PacketError):
+            P.Packet.decode(bytes(raw))
 
     def test_rejects_bad_packets(self):
         good = self._pkt().encode()
@@ -199,6 +221,14 @@ class RouterOnLineTest(unittest.TestCase):
     def test_hop_limit_bounds_reach(self):
         rec = self._send(self._sim(hop_limit=2), 1, 5)
         self.assertNotIn(5, rec.receivers)
+
+    def test_ten_hops_on_a_line_of_eleven(self):
+        # 一本の紐のように 11 台を並べ、端から端まで 10 回の中継で届く
+        sim = self._sim(n=11, hop_limit=10)
+        self.assertIn(11, self._send(sim, 1, 11, until=300.0).receivers)
+        self.assertIn(1, self._send(sim, 11, 1, until=300.0).receivers)
+        rec = self._send(sim, 1, BROADCAST_ADDR, until=300.0)
+        self.assertEqual(set(rec.receivers), set(range(2, 12)))
 
     def test_broadcast_on_line(self):
         rec = self._send(self._sim(), 1, BROADCAST_ADDR)

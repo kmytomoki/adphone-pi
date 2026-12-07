@@ -12,7 +12,7 @@ mesh/packet.py  ―  パケットフォーマット v2（ROUTING_PLAN.md 2 章�
   hop_limit : 残り中継回数。中継のたびに 1 減らし、0 で受け取ったノードは中継しない
               （v1 の ttl と違い、hop_limit=3 なら送信元 + 3 回中継 = 最大 4 ホップ届く）
   hop_start : 送信時の hop_limit（変えない）。hop_start - hop_limit = 経由した中継の数
-  path      : 中継したノードが自分のアドレスを末尾に追加する（中継は最大 7 回なので最大 7 個）
+  path      : 中継したノードが自分のアドレスを末尾に追加する（中継は最大 10 回なので最大 10 個）
               各要素 = アドレス(2B) + リンク品質(1B)。リンク品質は、そのノードがこのパケットを
               受信したときの電波の余裕（RSSI − 受信感度, dB, 0〜254。255 = 不明）。
               経路を学ぶとき、どのリンクが弱いかを知るために使う（link_q）
@@ -49,7 +49,10 @@ FLAG_ATTEMPT_SHIFT = 4
 MAX_ATTEMPT = 3
 
 BROADCAST_ADDR = 0xFFFF
-MAX_HOP_LIMIT = 7
+# 中継回数の上限。2026-11 までの版は 7 で、hop_start が 8 以上のパケットを捨てる。
+# 8 以上を使うのは、すべてのノードをこの版にしてから
+MAX_HOP_LIMIT = 10
+LEGACY_MAX_HOP_LIMIT = 7
 MAX_PATH = MAX_HOP_LIMIT   # 中継は最大 MAX_HOP_LIMIT 回なので path があふれることはない
 PATH_ENTRY = 3             # アドレス 2B + リンク品質 1B
 LINK_Q_UNKNOWN = 255
@@ -60,11 +63,21 @@ _AAD_FMT = "!BBHHIB"                            # ver, type, src, dest, msg_id, 
 
 # 1 パケットの上限: E220 のサブパケット 200B - 外層フレーム 7B
 MAX_PACKET = 193
-# path を MAX_PATH 個まで伸ばせるよう、本文はこれ以下にする
-MAX_BODY = MAX_PACKET - HEADER_SIZE - PATH_ENTRY * MAX_PATH   # 158
 FRAG_PREFIX = 2
-MAX_FRAGMENT_BODY = MAX_BODY - FRAG_PREFIX                     # 156
 MAX_FRAGMENTS = 8
+
+
+def max_body(hop_start: int) -> int:
+    """path を hop_start 個まで伸ばしても MAX_PACKET に収まる本文の長さ。
+
+    hop_start が 7 以下なら 158B（古い版と同じ形のパケットにする）。8 以上では path が伸びる分
+    だけ短くする（10 なら 149B）。
+    """
+    return MAX_PACKET - HEADER_SIZE - PATH_ENTRY * max(hop_start, LEGACY_MAX_HOP_LIMIT)
+
+
+MAX_BODY = max_body(LEGACY_MAX_HOP_LIMIT)                     # 158（hop_start ≤ 7）
+MAX_FRAGMENT_BODY = MAX_BODY - FRAG_PREFIX                     # 156（hop_start ≤ 7）
 
 
 class PacketError(ValueError):
@@ -213,12 +226,14 @@ class Packet:
 
 def fragment(base: Packet, body: bytes) -> list[Packet]:
     """body を 1 パケットに収まるように分割する（収まれば 1 個、FRAGMENT なし）。"""
-    if len(body) <= MAX_BODY:
+    whole = max_body(base.hop_start)
+    if len(body) <= whole:
         return [replace(base, body=body, flags=base.flags & ~FLAG_FRAGMENT)]
-    chunks = [body[i:i + MAX_FRAGMENT_BODY] for i in range(0, len(body), MAX_FRAGMENT_BODY)]
+    size = whole - FRAG_PREFIX
+    chunks = [body[i:i + size] for i in range(0, len(body), size)]
     if len(chunks) > MAX_FRAGMENTS:
         raise PacketError("message too long: {} bytes (max {})".format(
-            len(body), MAX_FRAGMENTS * MAX_FRAGMENT_BODY))
+            len(body), MAX_FRAGMENTS * size))
     return [replace(base, body=c, flags=base.flags | FLAG_FRAGMENT,
                     frag_index=i, frag_total=len(chunks))
             for i, c in enumerate(chunks)]

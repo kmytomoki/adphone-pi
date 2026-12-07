@@ -36,12 +36,16 @@ kind:
   RANGE_CONFIG_STATE Pi→スマホ: 切り替えの進み具合（payload = JSON）
   HOP_CONFIG   スマホ→Pi: つながっている Pi の中継回数の上限（hop_limit）を変える
                （payload = hop_limit 1B。HOP_DEFAULT は setting.ini の値に戻す）。
-               Pi は変えた後の INFO（hop_limit / hop_limit_default）を全スマホへ返す
+               Pi は変えた後の INFO（hop_limit / hop_limit_default）を全スマホへ返す。
+               INFO の hop_max は選べる上限（ない古い Pi は 7）
   GNSS_REQ     スマホ→Pi: ノードの GNSS の位置を求める（payload なし）
   GNSS         Pi→スマホ: ノードの位置（payload = 種別 1B + 緯度 i4 + 経度 i4 + 精度 u2 + 衛星数 u1
                + 経過秒 u2 + 予約 1B の 15 バイト。種別 0=なし / 1=今の測位 / 2=保存した設置位置。緯度・経度は 度×1e7、
                なしは NO_COORD、精度（m）・経過秒のなしは 0xFFFF、衛星数のなしは 0xFF。mesh/gnss.py）。
                GNSS のある Pi は INFO に gnss=1 を入れ、HELLO・GNSS_REQ のたびと、位置が変わったときに送る
+  AIRTIME_REQ  スマホ→Pi: 電波の使用量を求める（payload なし）。メーターの画面を開いているあいだだけ送る
+  AIRTIME      Pi→スマホ: 電波の使用量（payload = JSON。mesh/router.py airtime_report）。
+               メーターのある Pi は INFO に airtime=1 を入れる
 """
 from __future__ import annotations
 
@@ -71,9 +75,12 @@ KIND_RANGE_CONFIG_STATE = 0x0C
 KIND_HOP_CONFIG = 0x0D
 KIND_GNSS_REQ = 0x0E
 KIND_GNSS = 0x0F
+KIND_AIRTIME_REQ = 0x10
+KIND_AIRTIME = 0x11
 KINDS = (KIND_MSG, KIND_STATUS, KIND_HELLO, KIND_INFO, KIND_NODES_REQ, KIND_NODES,
          KIND_RANGE_PING, KIND_RANGE_RESULT, KIND_RANGE_HEARD, KIND_RANGE_POS,
-         KIND_RANGE_CONFIG, KIND_RANGE_CONFIG_STATE, KIND_HOP_CONFIG, KIND_GNSS_REQ, KIND_GNSS)
+         KIND_RANGE_CONFIG, KIND_RANGE_CONFIG_STATE, KIND_HOP_CONFIG, KIND_GNSS_REQ, KIND_GNSS,
+         KIND_AIRTIME_REQ, KIND_AIRTIME)
 
 HOP_DEFAULT = 0xFF   # HOP_CONFIG: setting.ini の値に戻す
 

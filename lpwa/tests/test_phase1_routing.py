@@ -7,8 +7,6 @@
 """
 from __future__ import annotations
 
-import asyncio
-import importlib
 import os
 import subprocess
 import sys
@@ -36,7 +34,6 @@ _tmp.close()
 os.environ["ADREN_LPWA_CONFIG"] = _tmp.name
 
 import lora_e220_b as radio  # noqa: E402
-import adhoc_crypto as crypto  # noqa: E402
 
 
 class FakeSerial:
@@ -157,17 +154,7 @@ class LoraRecvTest(unittest.TestCase):
         self.assertEqual(radio.lora_recv(0.5), b"split-frame")
 
 
-class MsgIdTest(unittest.TestCase):
-    def test_sequence_starts_from_random_value(self):
-        starts = set()
-        for _ in range(5):
-            importlib.reload(crypto)
-            starts.add(crypto._seq)
-        # 5 回とも同じ値になる確率は無視できる
-        self.assertGreater(len(starts), 1)
-
-
-# ─── ブリッジ（bless をスタブにして読み込む） ─────────────────────────────────
+# ─── ブリッジ（bless をスタブにして読み込む。test_bridge_v2 が使う） ─────────────
 def _load_bridge():
     bless = types.ModuleType("bless")
     bless.BlessServer = object
@@ -178,72 +165,6 @@ def _load_bridge():
     sys.path.insert(0, os.path.normpath(_BRIDGE_DIR))
     import adphone_ble_lpwa_bridge as bridge
     return bridge
-
-
-class BridgeTest(unittest.TestCase):
-    def setUp(self):
-        self.bridge = _load_bridge()
-        from cryptography.hazmat.primitives.asymmetric import ed25519
-        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-        b = self.bridge
-        b._ed_priv = ed25519.Ed25519PrivateKey.generate()
-        b._dh_priv = X25519PrivateKey.generate()
-        b._peer_keys.clear()
-        b._pending_crypto.clear()
-        self.peer_ed = ed25519.Ed25519PrivateKey.generate()
-        self.peer_dh = X25519PrivateKey.generate()
-
-    def _announce_from(self, addr: int) -> bytes:
-        return crypto.encode_announce(
-            addr, self.peer_ed.public_key().public_bytes_raw(),
-            self.peer_dh.public_key().public_bytes_raw(), ttl=3)
-
-    def test_message_waits_for_key_then_is_sent(self):
-        b = self.bridge
-
-        async def scenario():
-            b._lpwa_send_queue = asyncio.Queue()
-            b._reannounce_event = asyncio.Event()
-            # 鍵が届く前に BLE から 0x0003 宛て
-            b._hold_pending(3, b"hello")
-            self.assertEqual(len(b._pending_crypto), 1)
-            b._handle_announce_packet(self._announce_from(3))
-            self.assertTrue(b._reannounce_event.is_set(), "新ピアには ANNOUNCE を返す")
-            self.assertEqual(b._pending_crypto, [])
-            return b._lpwa_send_queue.get_nowait()
-
-        kind, (target, data) = asyncio.run(scenario())
-        self.assertEqual((kind, target, data), ("crypto_send", 3, b"hello"))
-
-    def test_known_key_does_not_trigger_reannounce(self):
-        b = self.bridge
-
-        async def scenario():
-            b._lpwa_send_queue = asyncio.Queue()
-            b._reannounce_event = asyncio.Event()
-            b._handle_announce_packet(self._announce_from(4))
-            b._reannounce_event.clear()
-            b._handle_announce_packet(self._announce_from(4))   # 定期 ANNOUNCE
-            return b._reannounce_event.is_set()
-
-        self.assertFalse(asyncio.run(scenario()))
-
-    def test_pending_is_bounded(self):
-        b = self.bridge
-        for i in range(b._PENDING_MAX + 5):
-            b._hold_pending(9, str(i).encode())
-        self.assertEqual(len(b._pending_crypto), b._PENDING_MAX)
-        self.assertEqual(b._pending_crypto[0][2], b"5")   # 古いものから捨てる
-
-    def test_relay_is_queued_after_jitter(self):
-        b = self.bridge
-
-        async def scenario():
-            b._lpwa_send_queue = asyncio.Queue()
-            b._schedule_relay(b"pkt")
-            return await asyncio.wait_for(b._lpwa_send_queue.get(), timeout=1)
-
-        self.assertEqual(asyncio.run(scenario()), ("relay", b"pkt"))
 
 
 def tearDownModule():

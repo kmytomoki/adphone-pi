@@ -1,6 +1,6 @@
 # 実機のルーティングの修正案（中間発表の振り返りから）
 
-- 作成: 2026-11-19 ／ 状態: **提案（まだ何も実装していない）**
+- 作成: 2026-11-19 ／ 状態: **提案**。2026-11-20 に R1・R2 だけ、実証用のブランチ `feature/drill-meter-presence` に**設定で有効にする形（既定 off）**で入れた（`setting.ini` の `resend_on_recovery`・`msg_dedup`）。シミュレーションでの評価（M5）はまだ
 - 根拠: [results_sim.md](results_sim.md)（E1〜E3・E1b・E3c・E3cap）、[results_simple3.md](results_simple3.md)、中間発表の外部レビュー、[experiment_plan.md](experiment_plan.md) §6.6（遅延の仮の基準）
 - 対象のコード: `lpwa/mesh/router.py`（`managed_v2`）、`lpwa/mesh/reliable.py`（`routed_v2`）、`lpwa/mesh/airtime_cap.py`、`lpwa/mesh/gateway.py`・`store.py`（送信箱・受信箱）
 - 数値はすべて**校正前**の無線モデルによる

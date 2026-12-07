@@ -42,12 +42,26 @@ class Neighbor:
     last_heard: float
 
 
+@dataclass
+class Presence:
+    """生存の確認（docs/research/node_presence_and_airtime_meter.md §2.1 ③）。保存しない。
+
+    last_seen   : そのノードが出した・中継したパケットを最後に聞いた時刻
+    last_direct : そのノードの電波を直接（隣として）最後に聞いた時刻。なければ None
+    """
+    last_seen: float
+    last_direct: float | None = None
+
+
 class NodeDB:
     def __init__(self, path: str | None = None):
         self.path = path
         self.nodes: dict[int, NodeInfo] = {}
         self.neighbors: dict[int, Neighbor] = {}
         self.key_conflicts: dict[int, AnnounceInfo] = {}   # TOFU で拒否した ANNOUNCE
+        # どのパケットを聞いても更新する生存の記録。ルーティングの判定（neighbors・hops_away）とは
+        # 別にしておく（重複のコピーで neighbors を更新すると中継の待ち時間が変わるため）
+        self.presence: dict[int, Presence] = {}
         if path and os.path.exists(path):
             self._load()
 
@@ -91,6 +105,15 @@ class NodeDB:
                 node.hops_away = hops
             node.last_heard = now
         self.neighbors[last_hop] = Neighbor(rssi, now)
+
+    def saw(self, addr: int, now: float, direct: bool) -> None:
+        p = self.presence.get(addr)
+        if p is None:
+            self.presence[addr] = Presence(now, now if direct else None)
+            return
+        p.last_seen = max(p.last_seen, now)
+        if direct:
+            p.last_direct = now
 
     def has_router_neighbor(self, now: float) -> bool:
         return any(self.nodes.get(a) is not None and self.nodes[a].role == "ROUTER"

@@ -16,6 +16,10 @@ setting.ini [E220-900JP] で使うキー:
     airtime_cap_mode      legacy（既定。上の「中継を控える」だけ。routing=flood では上限なし）/
                           priority（すべての送信に上限をかけ、ACK を最後まで残す。mesh/airtime_cap.py）
     state_dir             鍵ファイルと NodeDB の置き場所（既定: setting.ini と同じ場所の state/）
+    msg_dedup             on にすると、送り直しでも同じメッセージと分かる ID を付けて送る（既定 off。
+                          受け取る側は設定によらず ID を見て重複を捨てる。全ノードを更新してから on にする。
+                          docs/research/routing_revision_proposals.md R2）
+    resend_on_recovery    on にすると、再送待ちの宛先の電波を聞いたら送り直しを前倒しする（既定 off。同 R1）
 
 アプリから変えた設定（いまは hop_limit だけ）は state_dir/overrides.json に残し、起動時に
 apply_overrides() で setting.ini の値より優先する。setting.ini の値に戻すとファイルから消える。
@@ -60,6 +64,8 @@ class MeshConfig:
     routing: str = "routed"
     airtime_budget: float = 360.0
     airtime_cap_mode: str = "legacy"
+    msg_dedup: bool = False
+    resend_on_recovery: bool = False
 
     @property
     def identity_path(self) -> str:
@@ -68,6 +74,20 @@ class MeshConfig:
     @property
     def nodedb_path(self) -> str:
         return os.path.join(self.state_dir, "nodedb.json")
+
+
+_TRUE = ("1", "true", "on", "yes")
+_FALSE = ("", "0", "false", "off", "no")
+
+
+def _flag(value: str, key: str) -> bool:
+    """on/off の値。行末のコメント（# ・ ;）は無視する（lpwa.sh と同じ書き方を許すため）。"""
+    v = value.split("#", 1)[0].split(";", 1)[0].strip().lower()
+    if v in _TRUE:
+        return True
+    if v in _FALSE:
+        return False
+    raise ValueError("{} は on / off のどちらか（現在 {}）".format(key, value))
 
 
 def load_mesh_config(cfg: configparser.ConfigParser, config_path: str) -> MeshConfig:
@@ -98,6 +118,8 @@ def load_mesh_config(cfg: configparser.ConfigParser, config_path: str) -> MeshCo
         routing=routing,
         airtime_budget=float(g("airtime_budget_sec", "360")),
         airtime_cap_mode=cap_mode,
+        msg_dedup=_flag(g("msg_dedup", "off"), "msg_dedup"),
+        resend_on_recovery=_flag(g("resend_on_recovery", "off"), "resend_on_recovery"),
     )
 
 

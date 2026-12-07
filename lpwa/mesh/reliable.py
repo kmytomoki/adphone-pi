@@ -391,6 +391,7 @@ class ReliableRouter(ManagedFloodRouter):
             self.stats.bad_packet += 1
             return
         self._rx_q = self.link_quality(rssi)
+        self._on_any(pkt, raw)
         self._check_hop_ack(pkt)
         if pkt.type == P.TYPE_HOP_ACK:
             return              # 自分宛てなら _check_hop_ack で処理済み。中継はしない

@@ -10,6 +10,16 @@ mesh/gateway.py  ―  スマホ（BLE）とメッシュのあいだの処理（P
 - 距離テスト（RANGE_PING / RANGE_POS / RANGE_CONFIG）は range_tester（mesh/rangetest.py）に渡す
 - HOP_CONFIG でこの Pi の中継回数の上限（hop_limit）を変え、save_hop に残す（mesh/config.py の overrides.json）
 - GNSS（mesh/gnss.py）があれば、ノードの位置を GNSS としてスマホへ送る（HELLO・GNSS_REQ のたびと、変わったとき）
+- AIRTIME_REQ に電波の使用量（AIRTIME）を返す。5 分ごとにログにも書く
+  （docs/research/node_presence_and_airtime_meter.md §3）
+- NODES にはどのパケットでも更新する生存の記録（seen_sec・direct_sec・t_ok）を入れる（同 §2.1 ③・§2.2）
+
+設定で有効にするもの（既定はこれまでと同じ。docs/research/routing_revision_proposals.md）:
+- msg_dedup（R2）: 送信箱が本文の先頭に APP_MID_MARK + 4 バイトのメッセージ ID を付け、送り直しでも
+  同じ ID を使う。受け取った側は（送信元, ID）で重複を捨てる。受け取る側の処理は設定によらず常に行う
+  （付いていなければこれまでどおり）。ID を付けて送るのは全ノードを更新してから
+- resend_on_recovery（R1）: 再送待ちのメッセージの宛先（または経路の次のノード）の電波を聞いたら、
+  次の送り直しを「今 + 0〜recovery_jitter 秒」に前倒しする（1 通あたり recovery_max 回まで）
 
 すべてメッシュのスレッド（RealtimeNode のループ）で動かす。BLE のコールバックからは
 RealtimeNode.post() で渡すこと。スマホへの通知は notify(チャンク) を呼ぶだけで、
@@ -22,6 +32,7 @@ from __future__ import annotations
 
 import json
 import logging
+import secrets
 import struct
 import time
 from typing import Callable
@@ -37,6 +48,27 @@ _TICK_SEC = 30.0
 _PURGE_SEC = 600.0
 _GNSS_TICK_SEC = 5.0          # ノードの位置が変わっていないか見る間隔
 _GNSS_REFRESH_SEC = 30.0      # 変わっていなくても送り直す間隔（経過秒を新しくするため）
+_AIRTIME_LOG_SEC = 300.0      # 電波の使用量をログに書く間隔
+_RECOVERY_TICK_SEC = 5.0      # 再送待ちの宛先が聞こえたかを見る間隔（resend_on_recovery）
+_NEAR_OK_SEC = 1200.0         # 隣のノードを「生きている」とみなす時間（ANNOUNCE 15 分 ± 10% より長く）
+_HOP_QUIET_SEC = 120.0        # R1: 届かなかった時点で経路の次のノードがこの時間聞こえていなければ、
+                              # 次のノードが戻ったことも回復の合図にする（聞こえていたなら宛先側の問題）
+
+# R2: 本文の先頭に付けるメッセージ ID の印。0xAE は UTF-8 の先頭に現れない（続きのバイト）ので、
+# アプリの本文（UTF-8）や旧アプリの生テキストと取り違えない
+APP_MID_MARK = 0xAE
+_APP_MID = struct.Struct("!BI")
+
+
+def wrap_app_mid(app_mid: int, payload: bytes) -> bytes:
+    return _APP_MID.pack(APP_MID_MARK, app_mid & 0xFFFFFFFF) + payload
+
+
+def unwrap_app_mid(payload: bytes) -> tuple[int | None, bytes]:
+    """(メッセージ ID, 本文)。ID が付いていなければ (None, そのまま)。"""
+    if len(payload) >= _APP_MID.size and payload[0] == APP_MID_MARK:
+        return _APP_MID.unpack_from(payload)[1], payload[_APP_MID.size:]
+    return None, payload
 
 
 class MeshGateway:
@@ -46,7 +78,8 @@ class MeshGateway:
                  wall: Callable[[], float] = time.time, range_tester=None,
                  hop_default: int | None = None,
                  save_hop: Callable[[int | None], None] | None = None,
-                 gnss=None):
+                 gnss=None, msg_dedup: bool = False, resend_on_recovery: bool = False,
+                 recovery_jitter: float = 30.0, recovery_max: int = 3):
         self.ctx = ctx
         self.wall = wall
         self.router = router
@@ -59,13 +92,30 @@ class MeshGateway:
         self.hop_default = hop_now if hop_default is None else hop_default
         self.save_hop = save_hop
         if hop_now is not None:
-            self.info.update(hop_cfg=1, hop_limit=hop_now, hop_limit_default=self.hop_default)
+            # hop_max: アプリが選ばせる上限（古い版の Pi は送らないので、アプリは 7 とみなす）
+            self.info.update(hop_cfg=1, hop_limit=hop_now, hop_limit_default=self.hop_default,
+                             hop_max=P.MAX_HOP_LIMIT)
         # ノードの GNSS（mesh/gnss.py の GnssReader / GnssState。snapshot() を持つもの）
         self.gnss = gnss
         self._gnss_last_key = None
         self._gnss_last_sent = -1e9
         if gnss is not None:
             self.info["gnss"] = 1
+        # 電波の使用量メーター（ルーターが airtime_report を持つときだけ）
+        self._has_airtime = callable(getattr(router, "airtime_report", None))
+        if self._has_airtime:
+            self.info["airtime"] = 1
+        self._last_air_log = -1e9
+        # R2・R1
+        self.msg_dedup = msg_dedup
+        self.resend_on_recovery = resend_on_recovery
+        self.recovery_jitter = recovery_jitter
+        self.recovery_max = recovery_max
+        self.info.update(dedup=int(msg_dedup), recovery=int(resend_on_recovery))
+        # 送信箱の行 → (最後に届かなかった時刻（ctx.now）, そのとき聞こえていなかった経路の次のノード)
+        self._failed_at: dict[int, tuple[float, int | None]] = {}
+        self._recovered: dict[int, int] = {}       # 送信箱の行 → 前倒しした回数
+        self._started = 0.0
         self.range_tester = range_tester
         if range_tester is not None:
             self.info["range"] = 2
@@ -86,9 +136,12 @@ class MeshGateway:
     def start(self) -> None:
         """前回の続き（Pi の再起動前に送れていなかったもの）を整理して、定期処理を始める。"""
         self.store.recover(self.wall())
+        self._started = self.ctx.now()
         self.ctx.call_later(1.0, self._tick)
         if self.gnss is not None:
             self.ctx.call_later(_GNSS_TICK_SEC, self._gnss_tick)
+        if self.resend_on_recovery:
+            self.ctx.call_later(_RECOVERY_TICK_SEC, self._recovery_tick)
 
     # ════════════════════════════════════════════════════════
     #  スマホ → Pi
@@ -117,6 +170,8 @@ class MeshGateway:
             self._on_hop_config(frame)
         elif frame.kind == B.KIND_GNSS_REQ:
             self._send_gnss(force=True)
+        elif frame.kind == B.KIND_AIRTIME_REQ:
+            self._send_airtime()
         elif frame.kind in (B.KIND_RANGE_PING, B.KIND_RANGE_POS, B.KIND_RANGE_CONFIG) and self.range_tester is not None:
             self.range_tester.on_ble(frame)
 
@@ -195,26 +250,83 @@ class MeshGateway:
         self._send_info()
 
     def _send_nodes(self) -> None:
+        """ノード一覧。heard_sec はこれまでどおり（鍵を知っているノードの最後の受信）。
+
+        生存の確認（どのパケットでも更新）: seen_sec = 最後に聞いてから何秒、direct_sec = 電波を
+        直接聞いてから何秒（隣でなければ null）、t_ok = 「生きている」とみなす秒数。アプリは
+        seen_sec ≤ t_ok を「生きている」、≤ 2 × t_ok を「最近聞こえない」、それより長いと「応答なし」と出す。
+        鍵をまだ知らない（ANNOUNCE を受けていない）ノードも、電波を聞いていれば name なしで載せる。
+        """
         now = self.ctx.now()
+        db = self.router.nodedb
+        presence = getattr(db, "presence", {})
+        interval = getattr(self.router, "announce_interval", None) or 900.0
+        far_ok = max(_NEAR_OK_SEC, 2.5 * interval)
+        ago = lambda t: int(now - t) if t and now >= t else None  # noqa: E731
         nodes = []
-        for a, n in sorted(self.router.nodedb.nodes.items()):
-            ago = now - n.last_heard if n.last_heard and now >= n.last_heard else None
-            nodes.append({"addr": a, "name": n.name, "role": n.role, "hops": n.hops_away,
-                          "heard_sec": None if ago is None else int(ago)})
+        for a in sorted(set(db.nodes) | set(presence)):
+            if a == self.addr:
+                continue
+            n = db.nodes.get(a)
+            p = presence.get(a)
+            heard = ago(n.last_heard) if n is not None else None
+            seen = ago(p.last_seen) if p is not None else None
+            if heard is not None and (seen is None or heard < seen):
+                seen = heard
+            direct = ago(p.last_direct) if p is not None and p.last_direct is not None else None
+            near = direct is not None and direct <= _NEAR_OK_SEC
+            nodes.append({"addr": a, "name": n.name if n else "", "role": n.role if n else None,
+                          "hops": n.hops_away if n else (1 if near else None),
+                          "heard_sec": heard, "seen_sec": seen, "direct_sec": direct,
+                          "t_ok": int(_NEAR_OK_SEC if near else far_ok), "known": n is not None})
         self._send(B.Frame(B.KIND_NODES, src=self.addr,
                            payload=json.dumps(nodes, ensure_ascii=False).encode("utf-8")))
+
+    # ── 電波の使用量メーター ────────────────────────────────
+    def _airtime_report(self) -> dict | None:
+        if not self._has_airtime:
+            return None
+        try:
+            return self.router.airtime_report()
+        except Exception as e:  # noqa: BLE001  メーターの不具合でゲートウェイを止めない
+            log.warning("[AIRTIME] 使用量を計算できない: %s", e)
+            return None
+
+    def _send_airtime(self) -> None:
+        rep = self._airtime_report()
+        if rep is None:
+            return
+        self._send(B.Frame(B.KIND_AIRTIME, src=self.addr,
+                           payload=json.dumps(rep, ensure_ascii=False, separators=(",", ":")).encode("utf-8")))
+
+    def _log_airtime(self) -> None:
+        rep = self._airtime_report()
+        if rep is None:
+            return
+        bd = rep["breakdown"]
+        log.info("[AIRTIME] %.1f%%（%.1f 秒 / 仮の上限 %.0f 秒）直近5分 %.1f 秒  受信1分 %.1f 秒  "
+                 "内訳 own=%.1f retry=%.1f relay=%.1f ack=%.1f announce=%.1f  捨てた送信 %s",
+                 rep["pct"] or 0.0, rep["used"], rep["budget"], rep["last_5m"], rep["rx_1m"],
+                 bd["own"], bd["retry"], bd["relay"], bd["ack"], bd["announce"], rep["drops"])
 
     # ── 送信箱 ──────────────────────────────────────────────
     def _submit(self, client_id: bytes | None, app_msg_id: int, dest: int, payload: bytes) -> None:
         if dest == self.addr:
             return
-        row_id = self.store.add_outbox(client_id, app_msg_id, dest, payload, self.wall())
+        app_mid = secrets.randbits(32) if self.msg_dedup else None
+        if app_mid is None:
+            row_id = self.store.add_outbox(client_id, app_msg_id, dest, payload, self.wall())
+        else:
+            row_id = self.store.add_outbox(client_id, app_msg_id, dest, payload, self.wall(),
+                                           app_mid=app_mid)
         self._send_row(self.store.outbox_get(row_id))
 
     def _send_row(self, item: OutboxItem) -> None:
         self._key_wait = False
+        self._failed_at.pop(item.id, None)
+        body = item.payload if item.app_mid is None else wrap_app_mid(item.app_mid, item.payload)
         try:
-            key = self.router.send(item.dest, item.payload)
+            key = self.router.send(item.dest, body)
         except (ValueError, P.PacketError) as e:
             log.warning("[MESH] 送れません（%s）: %s", "全体" if item.dest == B.BROADCAST else item.dest, e)
             self._set_state(item, B.ST_FAILED)
@@ -223,7 +335,7 @@ class MeshGateway:
         self._set_state(item, state, mesh_msg_id=key.msg_id)
         if item.dest == B.BROADCAST:
             # 同じ Pi につながっている他のスマホにも見せる（受信箱に入れて通知）
-            self._store_and_notify(self.addr, B.BROADCAST, key.msg_id, item.payload)
+            self._store_and_notify(self.addr, B.BROADCAST, key.msg_id, item.payload, item.app_mid)
 
     def _set_state(self, item: OutboxItem, state: int, **fields) -> None:
         self.store.update_outbox(item.id, self.wall(), state=state, **fields)
@@ -234,10 +346,18 @@ class MeshGateway:
     #  メッシュ → Pi
     # ════════════════════════════════════════════════════════
     def on_deliver(self, d: Delivery) -> None:
-        self._store_and_notify(d.src, d.dest, d.msg_id, d.payload)
+        app_mid, payload = unwrap_app_mid(d.payload)
+        self._store_and_notify(d.src, d.dest, d.msg_id, payload, app_mid)
 
-    def _store_and_notify(self, src: int, dest: int, mesh_msg_id: int, payload: bytes) -> None:
-        seq = self.store.add_inbox(src, dest, mesh_msg_id, payload, self.wall())
+    def _store_and_notify(self, src: int, dest: int, mesh_msg_id: int, payload: bytes,
+                          app_mid: int | None = None) -> None:
+        if app_mid is None:
+            seq = self.store.add_inbox(src, dest, mesh_msg_id, payload, self.wall())
+        else:
+            seq = self.store.add_inbox(src, dest, mesh_msg_id, payload, self.wall(), app_mid=app_mid)
+            if seq is None:
+                log.info("[MESH] 0x%04X の同じメッセージ（ID %08X）がまた届いた。スマホへは送らない",
+                         src, app_mid)
         if seq is not None:
             self._send(B.Frame(B.KIND_MSG, seq, src, dest, payload))
 
@@ -259,6 +379,60 @@ class MeshGateway:
             delay = min(self.retry_max, self.retry_base * 2 ** item.retries)
             self._set_state(item, B.ST_WAITING, retries=item.retries + 1,
                             next_try_at=self.wall() + delay)
+            self._failed_at[item.id] = (self.ctx.now(), self._quiet_next_hop(item.dest))
+
+    # ── R1: 電波の回復を合図に送り直す ──────────────────────
+    def _presence(self) -> dict:
+        return getattr(self.router.nodedb, "presence", {})
+
+    def _quiet_next_hop(self, dest: int) -> int | None:
+        """宛先への経路の次のノードが、いま _HOP_QUIET_SEC 以上聞こえていなければそのアドレス。"""
+        route_for = getattr(self.router, "route_for", None)
+        route = route_for(dest) if callable(route_for) else None
+        if not route:
+            return None
+        p = self._presence().get(route[0])
+        now = self.ctx.now()
+        if p is None or p.last_direct is None or now - p.last_direct > _HOP_QUIET_SEC:
+            return route[0]
+        return None
+
+    def _heard_since(self, dest: int, since: float, quiet_hop: int | None) -> bool:
+        """since（ctx.now）より後に、宛先の電波か、届かなかったときに黙っていた次のノードの電波を聞いたか。"""
+        presence = self._presence()
+        p = presence.get(dest)
+        if p is not None and p.last_seen > since:
+            return True
+        if quiet_hop is not None:
+            h = presence.get(quiet_hop)
+            if h is not None and h.last_direct is not None and h.last_direct > since:
+                return True
+        return False
+
+    def _recovery_tick(self) -> None:
+        now, wall = self.ctx.now(), self.wall()
+        rnd = self.ctx.random()
+        for item in self.store.outbox_waiting():
+            if self._recovered.get(item.id, 0) >= self.recovery_max:
+                continue
+            if item.next_try_at is None or item.next_try_at - wall <= self.recovery_jitter:
+                continue        # もうすぐ送り直す
+            since, quiet_hop = self._failed_at.get(item.id, (self._started, None))
+            if not self._heard_since(item.dest, since, quiet_hop):
+                continue
+            delay = rnd.uniform(0, self.recovery_jitter)
+            self._recovered[item.id] = self._recovered.get(item.id, 0) + 1
+            self._failed_at[item.id] = (now + delay, None)  # 送り直すまでは同じ理由で前倒ししない
+            self.store.update_outbox(item.id, wall, next_try_at=wall + delay)
+            log.info("[MESH] 0x%04X が聞こえた → 再送待ちの行 %d を %.0f 秒後に送り直す（%d 回目の前倒し）",
+                     item.dest, item.id, delay, self._recovered[item.id])
+            self.ctx.call_later(delay, lambda rid=item.id: self._resend_now(rid))
+        self.ctx.call_later(_RECOVERY_TICK_SEC, self._recovery_tick)
+
+    def _resend_now(self, row_id: int) -> None:
+        item = self.store.outbox_get(row_id)
+        if item is not None and item.state == B.ST_WAITING:
+            self._send_row(item)
 
     # ── 定期処理: 送り直し・期限切れ・掃除 ──────────────────
     def _tick(self) -> None:
@@ -270,6 +444,13 @@ class MeshGateway:
         if now - self._last_purge >= _PURGE_SEC:
             self.store.purge(now)
             self._last_purge = now
+            live = {i.id for i in self.store.outbox_waiting()}
+            for d in (self._failed_at, self._recovered):
+                for k in [k for k in d if k not in live]:
+                    del d[k]
+        if self._has_airtime and now - self._last_air_log >= _AIRTIME_LOG_SEC:
+            self._last_air_log = now
+            self._log_airtime()
         self.ctx.call_later(_TICK_SEC, self._tick)
 
     # ── 通知 ────────────────────────────────────────────────

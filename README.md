@@ -18,7 +18,7 @@
   │  (Central)   │   GATT     │  "Adphone"       │          │          │
   └──────────────┘            │        ↕         │          │          │
                               │  LPWA ブリッジ    │◀ LoRa ──▶│  中継     │
-                              │  (署名/暗号/TTL)  │  920MHz  │          │
+                              │  (暗号/中継/ACK)  │  920MHz  │          │
                               └──────────────────┘          └──────────┘
 ```
 
@@ -31,27 +31,25 @@
 
 ```
 ble_final_version/                 # 本番用 BLE-LPWA ブリッジ
-  adphone_ble_lpwa_bridge.py       #   BLE GATT サーバー本体（622行）
+  adphone_ble_lpwa_bridge.py       #   BLE GATT サーバー本体（メッシュは lpwa/mesh/ を呼ぶ）
   ble_reset.sh                     #   BlueZ の状態が壊れたときの復旧スクリプト
   requirements.txt
 
 lpwa/                              # LPWA（LoRa）通信レイヤ
-  lpwa.sh                          #   ワンコマンド CLI（起動・設定・テスト・systemd 登録）
-  node_mesh.py                     #   公開鍵暗号メッシュノード（677行）
-  adhoc_crypto.py                  #   暗号化アドホック通信ヘルパー（326行）
-  adhoc.py                         #   平文アドホック通信（TTL 中継・重複排除）
-  lora_e220_a.py / lora_e220_b.py  #   E220-900JP のシリアル制御
-  node_a.py / node_b.py            #   1対1 通信の実装（メッシュの前段）
-  rpi1_relay.py                    #   中継専用ノード
-  config_code/                     #   E220 のレジスタ設定（モード切替・CUI/GUI 設定ツール）
-  operation_code/                  #   送受信の動作確認コード
-  tools/mesh_drop_summary.py       #   パケットロス集計
-  ble/                             #   ブリッジの配置先（Pi 上のデプロイ用）
-
-adphone_ble_server.py              # 旧: BLE サーバー単体（bless）
-adphone_ble_server_bluezero.py     # 旧: bluezero 版の実装
-pi1_bridge.py                      # 旧: ブリッジのプロトタイプ
+  lpwa.sh                          #   ワンコマンド CLI（診断・セットアップ・起動・設定・テスト・systemd 登録）
+  mesh/                            #   v2 メッシュ（ルーティング・暗号・スマホとのやり取り）
+  mesh_node.py                     #   v2 メッシュノードの対話 CLI（BLE なし）
+  lora_e220_b.py                   #   E220-900JP のシリアル制御
+  config_code/                     #   E220 のレジスタ設定（モード切替・CUI/GUI 設定ツール）・setting.ini
+  operation_code/                  #   E220 の生の送受信（./lpwa.sh send / receive。デバッグ用）
+  tools/                           #   ノードの診断とセットアップ（node_setup.py）・実験用ノード・集計
+  sim/ analysis/ experiments/      #   ルーティングシミュレータ・実験の分析（研究用）
+  tests/
 ```
+
+v1（`adhoc.py` / `adhoc_crypto.py` / `node_mesh.py` と、ブリッジの `--legacy`）や、それ以前の試作
+（`node_a.py` / `node_b.py` / `rpi1_relay.py` / `pi1_bridge.py` / `adphone_ble_server*.py` など）は 2026-12 に削除した。
+git の履歴（`feature/drill-meter-presence` の 37b4e46 まで）に残っている。
 
 ---
 
@@ -59,7 +57,7 @@ pi1_bridge.py                      # 旧: ブリッジのプロトタイプ
 
 `ble_final_version/adphone_ble_lpwa_bridge.py`
 
-`bless`（BlueZ / DBus バックエンド）で Pi を BLE ペリフェラル化し、`"Adphone"` として広告する。
+`bless`（BlueZ / DBus バックエンド）で Pi を BLE ペリフェラル化し、`"Adphone-<node_name>"`（例: `Adphone-pi4`）として広告する。
 
 - Android / iOS の Central から**複数同時接続**を受け付ける
 - スマホとは **BLE プロトコル v2**（`lpwa/mesh/bleproto.py`、アプリ側は `lib/bleProtocol.ts`）でやり取りする。
@@ -72,7 +70,6 @@ pi1_bridge.py                      # 旧: ブリッジのプロトタイプ
   - 旧アプリの UTF-8 の生テキストも受け付ける（`target_address` へ送るだけ）
 - 接続・切断のたびに META へ接続台数（1 バイト）を Notify し、
   アプリ側が「いま何台つながっているか」を表示できるようにしている
-- `--legacy`（v1）では、TX への Write をそのまま全接続クライアントへ RX で配信する（旧方式）
 
 ### Characteristic 定義
 
@@ -87,46 +84,30 @@ UUID はアプリ側 `lib/ble2.ts` と**完全一致**させており、プロ�
 
 ---
 
-## 2. LPWA メッシュ（公開鍵暗号つき）
+## 2. LPWA メッシュ（v2）
 
-`lpwa/node_mesh.py` / `lpwa/adhoc_crypto.py`
+`lpwa/mesh/`（ルーティングの現状は [docs/routing_current.md](docs/routing_current.md)、設計の経緯は [ROUTING_PLAN.md](ROUTING_PLAN.md)）
 
-LoRa は誰でも受信できる。かつ帯域が細くパケット長も限られる。
-そこで **「短いヘッダ + 認証つき暗号」** を自前で設計している。
+ブリッジ（`./lpwa.sh bridge`）とメッシュノード（`./lpwa.sh mesh` → `mesh_node.py`）はどちらも v2 で動く。
 
-### パケットフォーマット
-
-```
-  ┌──────────┬──────────┬──────────┬──────┬──────┐
-  │ src_addr │ dest_addr│  msg_id  │ ttl  │ type │
-  │  2 bytes │  2 bytes │  2 bytes │ 1 B  │ 1 B  │   = 8 bytes
-  └──────────┴──────────┴──────────┴──────┴──────┘
-```
-
-| type | 内容 | サイズ |
-|---|---|---|
-| `ANNOUNCE` (0x01) | 自ノードの公開鍵を配る | header(8) + Ed25519 公開鍵(32) + X25519 公開鍵(32) = 72 B |
-| `DATA` (0x02) | ユニキャスト（相手だけが読める） | header(8) + nonce(12) + 署名(64) + 暗号文(N) |
-| `GROUP_DATA` (0x03) | グループ鍵ブロードキャスト（全員が読める） | 同上 + key_id |
-
-- **署名**: Ed25519 — 誰が出した情報かを保証する（災害情報では発信者の真正性が決定的に重要）
-- **鍵共有**: X25519 ECDH — 事前共有鍵を配らずにペアごとの共通鍵を導出する
-- **暗号化**: AES-GCM — 暗号化と改ざん検知を同時に行う
-- **中継**: TTL を 1 ずつ減らして転送。`src_addr + msg_id` で重複排除し、ループを止める。
-  同時再送による衝突を避けるため、中継前に 0〜`relay_jitter_ms` のランダム遅延を置く
-- **E220 層**: モジュールのヘッダは常にブロードキャスト(0xFFFF)で送る。宛先は上記ヘッダの `dest_addr` で判定する
+- 中継: 受信 RSSI と隣ノード数で待ち時間を決め、待っている間に他のノードの中継を聞いたら取りやめる（管理型フラッディング）
+- ユニキャスト（`routing = routed`, 既定）: ACK で届いたことを確かめ、届かなければ再送する。
+  見聞きしたパケットからリンク品質の表を作り、2 回目以降は最小コスト経路に沿って送る（DIRECT）。
+  中継ノードが止まっても別の経路に切り替える。`routing = flood` にすると送信数は減るが ACK・再送はない
+- 暗号: ユニキャストは X25519 + AES-GCM（署名なし）、ブロードキャストはグループ鍵 + Ed25519 署名
+- 鍵: `lpwa/config_code/state/identity.key` に保存し、再起動しても変えない。他ノードの鍵は最初に受け取ったものに固定（TOFU）
+- E220 層: モジュールのヘッダは常にブロードキャスト(0xFFFF)で送る。宛先はパケットのヘッダで判定する
   （特定アドレス宛てにすると途中のノードのモジュールがパケットを捨て、中継できないため）
-- 自分宛でないパケットも**復号せずそのまま中継**する（中継ノードに内容を読ませない）
-
-### 動作フロー
-
-1. **起動** — Ed25519 / X25519 の鍵ペアを生成
-2. **ANNOUNCE** — 自分の公開鍵をブロードキャストし、一定時間（既定 10 秒）他ノードの公開鍵を収集
-3. **メインループ** — 宛先を指定して暗号化送信。受信パケットは署名検証 → 復号 → 表示 → TTL-1 で中継
+- 設定（`setting.ini`）: `hop_limit` / `role`（CLIENT・ROUTER・CLIENT_MUTE）/ `node_name` / `group_key_hex` /
+  `routing`（routed・flood）/ `airtime_budget_sec`（1 時間の送信時間の上限。既定 360 秒は仮の値）
+- 設計とシミュレーション結果: [ROUTING_PLAN.md](ROUTING_PLAN.md) の Phase 3・4
 
 ---
 
 ## セットアップ
+
+新しいラズパイをノードにする手順（OS の設定・配布物の作り方・自動起動・ラズパイ同士の通信テスト・つまずいたところ）は
+[docs/setup_raspberry_pi.md](docs/setup_raspberry_pi.md) にまとめている。以下は概要。
 
 ### 必要なもの
 
@@ -163,16 +144,17 @@ chmod +x lpwa.sh          # 初回のみ
 
 ./lpwa.sh status                       # 現在の設定を表示
 ./lpwa.sh config --own 1               # ノードアドレスを E220 に書き込む
-./lpwa.sh bridge --crypto              # BLE-LPWA 暗号ブリッジを起動
-./lpwa.sh mesh --own 1 --ttl 3         # 公開鍵暗号メッシュノードとして起動
-./lpwa.sh test                         # 通信ロジックのテストを実行
+./lpwa.sh bridge                       # BLE-LPWA ブリッジを起動
+./lpwa.sh mesh --own 1                 # メッシュノードとして起動（BLE なし）
+./lpwa.sh test                         # テスト（lpwa/tests/）を実行
 ```
 
 メッシュ起動後は標準入力から操作する。
 
 ```
 2 こちら避難所A、物資不足        # ノード2へユニキャスト暗号送信
-gbcast 全体連絡：断水しています   # グループ鍵ブロードキャスト（全員が復号可）
+all 全体連絡：断水しています      # グループ鍵ブロードキャスト（全員が復号可）
+nodes                           # 知っているノードの一覧
 ```
 
 ### 自動起動（電源 ON でブリッジを立ち上げる）
@@ -225,32 +207,11 @@ BlueZ の状態が壊れた場合のみ実行する。**毎回実行するとボ
 
 ## テスト
 
-`./lpwa.sh test` に通信ロジックの検証を組み込んでいる。
+`./lpwa.sh test` で `lpwa/tests/` を実行する。
 
-- **平文アドホック（`adhoc.py`）** — ヘッダ生成、重複破棄、自分の送信パケットのループ防止、
-  TTL 3→2 の中継、TTL 1 での中継停止
-- **暗号メッシュ（`adhoc_crypto.py`）** — グループ鍵での暗復号、`key_id` 不一致の検出、
-  誤ったグループ鍵での `InvalidTag`、別人の署名での `InvalidSignature`、
-  GROUP_DATA の中継時に TTL と type が保たれること、X25519 ECDH によるユニキャストの往復
-- **`lpwa/tests/`** — E220 のフレーム分解、設定ファイルの読み込み、ブリッジの鍵待ち保留、
-  シミュレータの無線モデル（送信時間・衝突・半二重）、現行ルーティングの TTL の振る舞い、
-  v2 のパケット・分割・暗号・TOFU・中継の取りやめ・鍵の要求、ブリッジ v2 の BLE ↔ メッシュ往復、
+- E220 のフレーム分解、設定ファイルの読み込み、シミュレータの無線モデル（送信時間・衝突・半二重）、
+  v2 のパケット・分割・暗号・TOFU・中継の取りやめ・鍵の要求、ブリッジの BLE ↔ メッシュ往復、
   リンク品質表・DIRECT・区間ごとの再送・HOP_ACK・NACK・中継ノード停止時の経路切り替え・送信予算
-
-### v2 メッシュ（管理型フラッディング）
-
-ブリッジ（`./lpwa.sh bridge`）とメッシュノード（`./lpwa.sh mesh` → `mesh_node.py`）は v2 で動く。
-旧方式は `--legacy` を付ける（**全ノードを同じ方式にそろえること**。v1 と v2 は通信できない）。
-
-- 中継: 受信 RSSI と隣ノード数で待ち時間を決め、待っている間に他のノードの中継を聞いたら取りやめる
-- ユニキャスト（`routing = routed`, 既定）: ACK で届いたことを確かめ、届かなければ再送する。
-  見聞きしたパケットからリンク品質の表を作り、2 回目以降は最小コスト経路に沿って送る（DIRECT）。
-  中継ノードが止まっても別の経路に切り替える。`routing = flood` にすると送信数は減るが ACK・再送はない
-- 暗号: ユニキャストは X25519 + AES-GCM（署名なし）、ブロードキャストはグループ鍵 + Ed25519 署名
-- 鍵: `lpwa/config_code/state/identity.key` に保存し、再起動しても変えない。他ノードの鍵は最初に受け取ったものに固定（TOFU）
-- 設定（`setting.ini`）: `hop_limit` / `role`（CLIENT・ROUTER・CLIENT_MUTE）/ `node_name` / `group_key_hex` /
-  `routing`（routed・flood）/ `airtime_budget_sec`（1 時間の送信時間の上限。既定 360 秒は仮の値）
-- 設計とシミュレーション結果: [ROUTING_PLAN.md](ROUTING_PLAN.md) の Phase 3・4
 
 ### ルーティングシミュレータ
 
@@ -312,4 +273,3 @@ python3 -m sim.viz --open  # http://127.0.0.1:8765/ を開く
   シミュレータの無線モデルは代表値で、実機の測定で校正していない
 - `lpwa/` と `work3/`（旧作業コピー）に重複したコードがある。`lpwa/` が最新版で、`work3/` は
   `.gitignore` で除外している
-- 旧実装（`adphone_ble_server.py` など）がリポジトリ直下に残っている

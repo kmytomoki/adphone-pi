@@ -42,6 +42,28 @@ def tier_of(pkt: P.Packet, own_addr: int) -> str:
     return TIER_DATA
 
 
+# 電波の使用量メーター（docs/research/node_presence_and_airtime_meter.md §3）の内訳の種類
+USE_OWN = "own"            # 自分のメッセージ（1 回目）
+USE_RETRY = "retry"        # 自分のメッセージの再送（端から端・区間）
+USE_RELAY = "relay"        # 他のノードのパケットの中継（フラッディング・DIRECT の転送・ANNOUNCE の中継）
+USE_ACK = "ack"            # 受信確認（ACK・NACK・区間の ACK）
+USE_ANNOUNCE = "announce"  # 自分の自己紹介（ANNOUNCE・鍵の要求）
+USES = (USE_OWN, USE_RETRY, USE_RELAY, USE_ACK, USE_ANNOUNCE)
+
+
+def use_of(pkt: P.Packet, own_addr: int, meta_kind: str) -> str:
+    """メーターの内訳の種類。上限の判定（tier_of）とは別で、表示と記録にだけ使う。"""
+    if pkt.type in _CONTROL_TYPES:
+        return USE_ACK
+    if pkt.src != own_addr:
+        return USE_RELAY
+    if pkt.type == P.TYPE_ANNOUNCE:
+        return USE_ANNOUNCE
+    if meta_kind == "retry" or pkt.attempt > 0:
+        return USE_RETRY
+    return USE_OWN
+
+
 class AirtimeLog:
     """直近 window 秒の送信時間の記録。"""
 
@@ -49,10 +71,15 @@ class AirtimeLog:
         if window <= 0:
             raise ValueError("airtime_window は正の秒数")
         self.window = window
-        self._log: deque[tuple[float, float]] = deque()
+        self._log: deque[tuple[float, float, str]] = deque()
 
-    def add(self, now: float, airtime: float) -> None:
-        self._log.append((now, airtime))
+    def add(self, now: float, airtime: float, use: str = "") -> None:
+        self._log.append((now, airtime, use))
+
+    def _trim(self, now: float) -> None:
+        horizon = now - self.window
+        while self._log and self._log[0][0] < horizon:
+            self._log.popleft()
 
     def used(self, now: float) -> float:
         """時刻 now から見て直近 window 秒（境界を含む）に始めた送信の送信時間の合計（秒）。
@@ -60,7 +87,36 @@ class AirtimeLog:
         legacy の routed_v2 の判定がこれまでと 1 ビットも変わらないよう、毎回足し直す
         （積み上げた合計から引く方式だと丸め誤差で境目の判定が変わりうる）。
         """
-        horizon = now - self.window
-        while self._log and self._log[0][0] < horizon:
-            self._log.popleft()
-        return sum(a for _, a in self._log)
+        self._trim(now)
+        return sum(e[1] for e in self._log)
+
+    # ── メーター用（判定には使わない） ───────────────────────
+    def since(self, now: float, sec: float) -> float:
+        """直近 sec 秒の送信時間の合計。"""
+        self._trim(now)
+        return sum(e[1] for e in self._log if e[0] >= now - sec)
+
+    def breakdown(self, now: float) -> dict[str, float]:
+        """窓の中の送信時間の種類ごとの合計。"""
+        self._trim(now)
+        out = {u: 0.0 for u in USES}
+        for _, a, u in self._log:
+            out[u or USE_OWN] = out.get(u or USE_OWN, 0.0) + a
+        return out
+
+    def recovering(self, now: float, within: float) -> float:
+        """これから within 秒のあいだに窓から抜ける（= 使える量に戻る）送信時間の合計。"""
+        self._trim(now)
+        edge = now - self.window + within
+        return sum(e[1] for e in self._log if e[0] < edge)
+
+    def per_bin(self, now: float, bin_sec: float = 60.0) -> list[float]:
+        """窓を bin_sec 秒ごとに区切った送信時間（古い順。最後が今を含む区間）。"""
+        self._trim(now)
+        n = max(1, int(round(self.window / bin_sec)))
+        bins = [0.0] * n
+        for t, a, _ in self._log:
+            i = n - 1 - int((now - t) // bin_sec)
+            if 0 <= i < n:
+                bins[i] += a
+        return bins
