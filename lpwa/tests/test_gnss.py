@@ -211,6 +211,11 @@ class GatewayGnssTest(unittest.TestCase):
         self.clock.advance(31)
         self.assertGreater(len(self._gnss()), n, "変わらなくても 30 秒ごとに送り直す")
 
+    def test_payload_is_15_bytes(self):
+        """アプリ（lib/bleProtocol.ts の parseGnss）は 15 バイト未満を捨てる。長さを変えるときは両方そろえる"""
+        self.assertEqual(len(B.gnss_payload(1, 26.5, 128.0, 18, 7, 3)), 15)
+        self.assertEqual(len(B.gnss_payload(0, None, None, None, None, None)), 15)
+
     def test_payload_roundtrip_without_position(self):
         p = B.parse_gnss(B.gnss_payload(0, None, None, None, None, None))
         self.assertEqual(p, {"kind": 0, "lat": None, "lon": None, "acc_m": None, "sats": None, "age_sec": None})
